@@ -73,7 +73,7 @@
 ### 环境要求
 
 - Windows 10 / 11（64 位）
-- Go `1.27.3+`（窗口框架 `mygo` 为纯 Go 实现，编译发布无需 C 工具链；跑 `go test -race` 需 MinGW `gcc`）
+- Go `1.27.5+`（窗口框架 `mygo` 为纯 Go 实现，编译发布无需 C 工具链；跑 `go test -race` 需 MinGW `gcc`）
 - Node.js `24`（与 `.node-version` 保持一致，避免前端单文件构建字节漂移）
 
 ### 常用构建与校验命令
