@@ -33,7 +33,7 @@ type ClipboardFormat struct {
 
 // ClipboardSnapshot 一次剪贴板快照。Formats 为 nil 表示剪贴板打开失败或根本
 // 没读到任何格式(原状态未知, 无从恢复); 空切片表示剪贴板原本为空。
-// Complete 是唯一判据; 残缺快照不许拿去恢复 —— 见 docs/invariants.md「其它不变量」
+// Complete 是唯一判据; 残缺快照不许拿去恢复 —— 见 docs/invariants.md「剪贴板快照与恢复」
 type ClipboardSnapshot struct {
 	Formats  []ClipboardFormat
 	Complete bool
@@ -50,7 +50,7 @@ type Clipboard interface {
 	// preserved 仅在写入失败时使用: 未改动或已回滚为 true, 回滚失败为 false。
 	SetText(text string, snap []ClipboardFormat) (written bool, preserved bool)
 	// Snapshot 取剪贴板全部格式。读不全时必须如实把 Complete 报成 false ——
-	// 见 docs/invariants.md「其它不变量」
+	// 见 docs/invariants.md「剪贴板快照与恢复」
 	Snapshot() ClipboardSnapshot
 	// 检查与恢复不可分开; 用户已改动视为保住内容, 读不到或恢复失败为 false。
 	RestoreSnapshot(snap []ClipboardFormat, injected string) bool
@@ -251,15 +251,15 @@ func NewTypingService(inj TextInjector, cb Clipboard, fg Foreground) *TypingServ
 	s.typingStatus.Store(&TypingStatus{
 		Phase: PhaseIdle,
 		// 必须有: 零值 0 会被前端当成"进度 0%"画出空进度条 ——
-		// 见 docs/invariants.md「其它不变量」
+		// 见 docs/invariants.md「零值陷阱与工具边界」
 		Progress: -1,
 	})
 	return s
 }
 
-// Status 读取当前输入状态(前端轮询)
-func (s *TypingService) Status() *TypingStatus {
-	return s.typingStatus.Load().(*TypingStatus)
+// Status 读取当前输入状态(前端轮询)。按值返回, 避免外部拿到内部指针后误改共享状态。
+func (s *TypingService) Status() TypingStatus {
+	return *s.typingStatus.Load().(*TypingStatus)
 }
 
 // storeStatus 播报状态, 但只认自己那一代: 迟到的写入一律作废, 免得旧任务收尾
@@ -330,7 +330,7 @@ func (s *TypingService) Start(text string, delay int, forceSendInput bool, textD
 	s.prevTask = slot
 	// 运行现场一次填好交给任务; outcome.clipboardKept 显式写 true —— 它的零值
 	// 含义是"剪贴板没保住", 当前漏写不可观测(读它的分支还要求 touchedClipboard),
-	// 但别依赖: 同类零值陷阱见 docs/invariants.md「其它不变量」
+	// 但别依赖: 同类零值陷阱见 docs/invariants.md「零值陷阱与工具边界」
 	go s.runTypingTask(&taskRun{
 		gen:            gen,
 		cancelHonored:  cancelHonored,
@@ -383,6 +383,29 @@ func (s *TypingService) Cancel() (string, error) {
 	return "cancelled", nil
 }
 
+// Shutdown 应用退出前取消在途任务并短等其收尾(避免剪贴板粘贴后未及恢复就退出)。
+func (s *TypingService) Shutdown(timeout time.Duration) {
+	s.cancelFlag.Store(true)
+
+	s.mu.Lock()
+	prev := s.prevTask
+	if phase := s.Status().Phase; phase != PhaseSuccess && phase != PhaseError {
+		s.taskGen.Add(1)
+		s.typingStatus.Store(&TypingStatus{
+			Phase: PhaseCancel, Message: msgCancelled, Progress: -1,
+		})
+	}
+	s.mu.Unlock()
+
+	if prev == nil || timeout <= 0 {
+		return
+	}
+	select {
+	case <-prev.done:
+	case <-time.After(timeout):
+	}
+}
+
 // sendEscaped 先注入 Esc 关闭补全弹窗, 稍候再注入 key: 弹窗开着则被关掉、
 // 没开则基本无操作 —— 状态无关设计, 见 docs/invariants.md「文本直投」
 func (s *TypingService) sendEscaped(key func() bool) bool {
@@ -395,7 +418,7 @@ func (s *TypingService) sendEscaped(key func() bool) bool {
 
 // typeTextViaClipboard 执行剪贴板粘贴输入(两种模式共用): 快照由调用方给且已确认
 // 完整, 结束后原样恢复, 不销毁用户已有的图片/文件等非文本内容 ——
-// 见 docs/invariants.md「其它不变量」
+// 见 docs/invariants.md「剪贴板快照与恢复」
 // 返回值: success 粘贴按键是否被接受; failMsg 失败时用户可见的具体原因(剪贴板故障、
 // 目标拒收 Ctrl+V、目标切换三者分开报); clipboardOK 剪贴板是否保住(未改动、恢复成功或用户已接管)。
 //

@@ -130,10 +130,10 @@ func TestOtherSignaturesFrozen(t *testing.T) {
 		t.Fatal("TypingService 缺少 Status 方法")
 	}
 	if status.Type.NumIn() != 1 || status.Type.NumOut() != 1 {
-		t.Fatalf("Status 签名 = %v, want () *TypingStatus", status.Type)
+		t.Fatalf("Status 签名 = %v, want () TypingStatus", status.Type)
 	}
-	if got := status.Type.Out(0); got != reflect.TypeOf(&typing.TypingStatus{}) {
-		t.Errorf("Status 返回 %v, want *TypingStatus (前端按字段名取值)", got)
+	if got := status.Type.Out(0); got != reflect.TypeOf(typing.TypingStatus{}) {
+		t.Errorf("Status 返回 %v, want TypingStatus (前端按字段名取值)", got)
 	}
 }
 

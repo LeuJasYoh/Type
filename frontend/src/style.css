@@ -42,7 +42,7 @@
   /* 观感缩放: 窗口内宽 / 540, 夹在 1~1.25, 由 useUiScale 写到根元素上。
      只缩放数值型细节（内边距、间距、圆角、控件高度、图标边长）；border-width、
      font-size、letter-spacing 与 transition 时长永不参与——理由与边界见
-     docs/invariants.md「其它不变量」。默认值必须是 1。 */
+     docs/invariants.md「内容缩放与界面几何」。默认值必须是 1。 */
   --ui-scale: 1;
   --font-sans:
     system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',

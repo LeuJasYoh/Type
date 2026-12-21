@@ -1,6 +1,6 @@
 // mkres 生成 Windows 资源目标文件 (.syso): 应用图标 + 版本信息 + DPI 感知 manifest。
 // 取代 windres + assets/version.rc, 构建链因此不含 C 编译器:
-// 见 docs/architecture.md「工具链分界（勿混用）」。
+// 见 docs/development.md「架构与工具链」。
 //
 // 用法:
 //
@@ -133,7 +133,7 @@ func buildResourceSet(ver, iconPath string) (*winres.ResourceSet, error) {
 	rs.SetVersionInfo(vi)
 	// DPI 感知由 manifest 声明(id=1, 语言 0x0409, 而非运行时 API): manifest 在进程启动前
 	// 生效, 也是微软推荐的做法; 缺了它, 缩放非 100% 的显示器上整窗会被位图拉伸发虚 ——
-	// 见 docs/invariants.md「其它不变量」。
+	// 见 docs/invariants.md「内容缩放与界面几何」。
 	// permonitorv2 带 system 回退(系统读不懂前者的取值时退化为系统级感知); ExecutionLevel
 	// 必须是 asInvoker —— 本程序按设计以普通权限运行, 提权会改变 UIPI 判定, 使"目标窗口
 	// 拒绝了模拟按键"这条提示失真。

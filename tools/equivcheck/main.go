@@ -5,7 +5,7 @@
 // 用法: go run ./tools/equivcheck <旧rev> <新rev> [--old-file <路径>] [--renamed] [--renames <JSON>]
 // --old-file 默认 cmd/type/main.go; --renames 默认与本工具同目录的 renames.json
 //
-// 边界(别拿"逐字节一致"当零行为变化的唯一证据)见 docs/invariants.md「其它不变量」
+// 边界(别拿"逐字节一致"当零行为变化的唯一证据)见 docs/invariants.md「零值陷阱与工具边界」
 package main
 
 import (
@@ -59,7 +59,7 @@ func gitGoFiles(rev string) ([]string, error) {
 }
 
 // extract 解析源码并返回 {函数键: 函数体文本}。函数体不含签名, 方法化(仅 receiver
-// 变化)不会产生差异。视野边界(常量/签名/字段都看不见)见 docs/invariants.md「其它不变量」
+// 变化)不会产生差异。视野边界(常量/签名/字段都看不见)见 docs/invariants.md「零值陷阱与工具边界」
 func extract(src string) (map[string]string, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "src.go", src, parser.SkipObjectResolution)
@@ -116,7 +116,7 @@ func funcKey(fd *ast.FuncDecl) string {
 
 // normalize 把函数体化成 token 序列, 作为比对的基准: 字面量保留原文, 只有 token
 // 之间的空白被丢弃。别改回"删掉全部空白" —— 那会把字符串字面量内部的空格一并删掉,
-// 冻结文案会被误判成完全一致(理由见 docs/invariants.md「其它不变量」)。
+// 冻结文案会被误判成完全一致(理由见 docs/invariants.md「零值陷阱与工具边界」)。
 // 注释仍按旧规则忽略空白: 多行块注释的缩进会随 gofmt 变动, 不能算成差异
 func normalize(src string) (string, error) {
 	var firstErr error

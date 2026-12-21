@@ -1,27 +1,25 @@
 # 第三方软件声明
 
-发布产物 `Type.exe` 内含下列第三方组件（均为宽松许可）。按各许可要求，随二进制再分发时
-保留下列版权与许可全文。
+发布产物 `Type.exe` 及本仓库构建工具链使用了下列宽松许可的开源组件。按各许可证要求，随二进制再分发时保留以下版权声明与许可全文。
 
-| 组件 | 在本项目中的作用 | 许可 |
+## 组件清单
+
+| 组件 | 用途与分发范围 | 许可 |
 |---|---|---|
-| [mygo](https://github.com/egoist/mygo) v0.7.4（本仓 `third_party/mygo` 是其精简副本） | 桌面应用框架：Win32 窗口、WebView2 宿主、前后端类型化 IPC、单实例、DPI 与内容自适应（纯 Go，无 cgo）。副本删掉了 Type 用不到的子系统，清单见 docs/tooling.md「自养的精简框架 third_party/mygo」 | MIT |
-| [purego](https://github.com/ebitengine/purego) | mygo 调用系统库与 COM 接口的纯 Go 机制：WebView2 的每一个调用都经它注册，不经过 cgo | Apache-2.0 |
-| [golang.org/x/text](https://pkg.go.dev/golang.org/x/text)、[x/image](https://pkg.go.dev/golang.org/x/image) | x/text 提供 i18n 的 CLDR 语言数据；x/image 只用于 `tools/mkres` 的图标管线（构建期，不进入 exe） | BSD 3-Clause |
-| [Vue 3](https://github.com/vuejs/core)（含 `@vue/*` 运行时包） | 界面框架；其运行时代码由 Vite 打包进内嵌的单文件页面，随 exe 一起分发 | MIT |
-| [nfnt/resize](https://github.com/nfnt/resize) | `tools/mkres` 生成图标时的图像缩放（构建期，不进入 exe） | ISC |
+| [github.com/egoist/mygo](https://github.com/egoist/mygo) v0.7.4 | 桌面应用框架：Win32 窗口、WebView2 宿主、前后端 IPC 绑定、单实例锁与 DPI 内容自适应（直接引用上游模块，随 `Type.exe` 分发） | MIT |
+| [github.com/ebitengine/purego](https://github.com/ebitengine/purego) | 纯 Go 调用系统动态库与 WebView2 COM 接口，无需 cgo（随 `Type.exe` 分发） | Apache-2.0 |
+| [golang.org/x/text](https://pkg.go.dev/golang.org/x/text)、[golang.org/x/net](https://pkg.go.dev/golang.org/x/net)、[golang.org/x/image](https://pkg.go.dev/golang.org/x/image) | `x/text` 与 `x/net` 为 `mygo` 间接依赖；`x/image` 仅用于 `tools/mkres` 构建期图标处理（不进入 `Type.exe`） | BSD 3-Clause |
+| [Vue 3](https://github.com/vuejs/core)（含 `@vue/*` 运行时包） | 前端界面框架，由 Vite 打包进内嵌单文件 HTML（随 `Type.exe` 分发） | MIT |
+| [github.com/nfnt/resize](https://github.com/nfnt/resize) | `tools/mkres` 生成多尺寸图标时的图像缩放（构建期使用，不进入 `Type.exe`） | ISC |
+| [github.com/tc-hib/winres](https://github.com/tc-hib/winres) | `tools/mkres` 生成 Windows PE 图标、版本信息与 DPI manifest 资源（构建期使用，不进入 `Type.exe`） | zlib / ISC 式宽松许可 |
 
-构建期使用、不进入 exe 的工具还有 `tools/mkres` 用到的 [winres](https://github.com/tc-hib/winres)（zlib 式许可）。
-
-WebView2 运行时由操作系统自带或用户自行安装，不随本仓库分发。mygo 在 Windows 上直接调用系统
-WebView2 Runtime 的 COM 接口，**不再内嵌 `WebView2Loader.dll`**；若部署时自行在 exe 旁放置该
-DLL，其许可见 Microsoft WebView2 SDK。
+Microsoft Edge WebView2 Runtime 由操作系统预装或用户自行安装，不随本仓库分发（`Type.exe` 直接调用系统 WebView2 COM 接口，不内嵌 `WebView2Loader.dll`）。
 
 ---
 
 ## mygo (MIT)
 
-```
+```text
 MIT License
 
 Copyright (c) 2026 MyGo contributors
@@ -47,7 +45,7 @@ SOFTWARE.
 
 ## purego (Apache-2.0)
 
-```
+```text
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -251,9 +249,9 @@ SOFTWARE.
    limitations under the License.
 ```
 
-## golang.org/x/* (BSD 3-Clause)
+## golang.org/x/text, golang.org/x/net, golang.org/x/image (BSD 3-Clause)
 
-```
+```text
 Copyright (c) 2009 The Go Authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -283,27 +281,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## nfnt/resize (ISC)
-
-```
-Copyright (c) 2012, Jan Schlicht <jan.schlicht@gmail.com>
-
-Permission to use, copy, modify, and/or distribute this software for any purpose
-with or without fee is hereby granted, provided that the above copyright notice
-and this permission notice appear in all copies.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
-REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
-FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
-INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
-OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
-THIS SOFTWARE.
-```
-
 ## Vue 3 (MIT)
 
-```
+```text
 The MIT License (MIT)
 
 Copyright (c) 2018-present, Yuxi (Evan) You
@@ -325,4 +305,39 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+## nfnt/resize (ISC)
+
+```text
+Copyright (c) 2012, Jan Schlicht <jan.schlicht@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+```
+
+## tc-hib/winres (zlib / ISC 式宽松许可)
+
+```text
+Copyright (c) 2021 Thomas Combeléran
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
 ```

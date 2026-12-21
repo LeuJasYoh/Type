@@ -1,6 +1,6 @@
 // ═══ 状态栏的取值规则 ═════════════════════════════════
 // 三条规则各自是纯函数, 只为了能被 test/statusBarState.test.ts 钉住(坏了只表现为"界面
-// 不对", vue-tsc 与其余用例全绿)。进度条的 -1 哨兵语义见 docs/invariants.md「其它不变量」。
+// 不对", vue-tsc 与其余用例全绿)。进度条的 -1 哨兵语义见 docs/invariants.md「零值陷阱与工具边界」。
 
 import type { TypingPhase } from '../types';
 

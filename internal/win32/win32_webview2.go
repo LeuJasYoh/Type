@@ -8,7 +8,6 @@
 package win32
 
 import (
-	"os"
 	"syscall"
 	"unsafe"
 )
@@ -34,14 +33,16 @@ const (
 )
 
 // PromptWebView2Unusable 把"界面起不来"的原因交到用户手上: 点"是"打开官方
-// 下载页, 然后以非零退出码收尾 —— 这是"没能启动", 不是"用户主动关掉", 便于
-// 脚本与支持排查。不返回(提示之后流程到此为止)
+// 下载页。进程退出由装配层决定, 平台层不直接调用 os.Exit。
 func PromptWebView2Unusable(text string) {
-	if messageBox(webview2PromptTitle, text,
+	promptWebView2Unusable(text, messageBox, openInBrowser)
+}
+
+func promptWebView2Unusable(text string, ask func(title, body string, flags uintptr) int, open func(url string)) {
+	if ask(webview2PromptTitle, text,
 		mbYesNo|mbIconWarning|mbSetForeground|mbTopmost) == idYes {
-		openInBrowser(webview2DownloadURL)
+		open(webview2DownloadURL)
 	}
-	os.Exit(1)
 }
 
 // openInBrowser 交给系统默认浏览器打开。界面起不来时程序自己没有浏览器可用,

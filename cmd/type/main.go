@@ -7,7 +7,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"sync"
+	"time"
 
 	"github.com/LeuJasYoh/type/internal/typing"
 	"github.com/LeuJasYoh/type/internal/web"
@@ -90,12 +92,18 @@ func (s *typeService) CancelTyping() (string, error) {
 	return svc.Cancel()
 }
 
-func (s *typeService) GetTypingStatus() (*typing.TypingStatus, error) {
+func (s *typeService) GetTypingStatus() (typing.TypingStatus, error) {
 	svc, err := s.service()
 	if err != nil {
-		return nil, err
+		return typing.TypingStatus{}, err
 	}
 	return svc.Status(), nil
+}
+
+func (s *typeService) shutdown() {
+	if svc, err := s.service(); err == nil {
+		svc.Shutdown(500 * time.Millisecond)
+	}
 }
 
 func (s *typeService) ToggleTopmost() (bool, error) {
@@ -125,6 +133,7 @@ func main() {
 	// GUI 子系统没有控制台, WebView2 起不来时先给用户一句能看懂的提示。
 	if !webViewAvailable() {
 		win32.PromptWebView2Unusable(win32.MsgWebView2Missing)
+		os.Exit(1)
 	}
 
 	svc := &typeService{}
@@ -143,6 +152,7 @@ func main() {
 		defer func() {
 			if recover() != nil {
 				win32.PromptWebView2Unusable(win32.MsgWebView2InitFailed)
+				os.Exit(1)
 			}
 		}()
 
@@ -177,7 +187,10 @@ func main() {
 			BackgroundColor: "light-dark(#edf4fd, #0c0f12)",
 		})
 		svc.attach(win)
-		win.OnClosed(func() { mygo.App.Quit() })
+		win.OnClosed(func() {
+			svc.shutdown()
+			mygo.App.Quit()
+		})
 
 		page := win.Page()
 		if u := devURL(); u != "" {
@@ -189,6 +202,7 @@ func main() {
 
 	if err := mygo.App.Run(); err != nil {
 		win32.PromptWebView2Unusable(win32.MsgWebView2InitFailed)
+		os.Exit(1)
 	}
 }
 
@@ -208,6 +222,7 @@ func bindService(s *typeService) {
 	defer func() {
 		if recover() != nil {
 			win32.PromptWebView2Unusable(win32.MsgBindFailed)
+			os.Exit(1)
 		}
 	}()
 	mygo.BindAs("Type", s)

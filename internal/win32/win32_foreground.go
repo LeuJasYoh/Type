@@ -31,7 +31,7 @@ type guiThreadInfo struct {
 // focusedHWND 返回当前实际持有键盘焦点的窗口(前台顶层窗口通常只是容器, 直接向它
 // 发消息会被丢弃)。拿不到焦点子窗口时返回 0, 不拿容器窗口顶替: 顶层窗口会丢
 // WM_CHAR 而 SendMessageTimeout 照样返回成功, "一个字都没进去"会被报成注入成功,
-// 调用方据此退化为按键注入。见 docs/invariants.md「文本直投（v1.5.0，WM_CHAR 文本层注入）」
+// 调用方据此退化为按键注入。见 docs/invariants.md「文本直投」
 func focusedHWND() uintptr {
 	hwnd, _, _ := procGetForegroundWindow.Call()
 	if hwnd == 0 {
@@ -57,7 +57,7 @@ type Foreground struct{ HWND uintptr }
 // 三要素取自同一次 GetForegroundWindow: 分多次读会在间隙发生切换时得到互相矛盾的
 // 组合(标题与锁定窗口不符、非自身判定失效); 标题走 GetWindowTextW 的缓存文本,
 // 系统保证不因目标进程无响应而阻塞, 所以每拍都读标题是安全的。
-// 见 docs/invariants.md「焦点锁定与漂移防护（v1.5.3）」
+// 见 docs/invariants.md「焦点锁定与漂移防护」
 func (f Foreground) Sample() typing.ForegroundSample {
 	hwnd, _, _ := procGetForegroundWindow.Call()
 	if hwnd == 0 {

@@ -1,5 +1,5 @@
 // pecheck — 构建产物读回校验(构建/CI 用, 不进产品链路): 架构 + 图标/版本/manifest
-// 是否真的链进 exe(发版与 CI 共用), 判据见 docs/architecture.md「布局与单一来源」。
+// 是否真的链进 exe(发版与 CI 共用), 判据见 docs/development.md「架构与工具链」。
 //
 // .syso 不入库, go build 在它缺失或架构不匹配时不失败: 产物悄悄少了图标/版本/manifest,
 // 直到用户看到空白图标、属性页版本号为空或高分屏整窗发虚才暴露(build.ps1 末尾的版本

@@ -4,7 +4,7 @@
 // 靶子是 testdata/completion-guard.html(复刻"补全弹窗 + 括号配对"的在线编辑器):
 // 那些行为全挂在 keydown 层, 而本工具经 WM_CHAR 把文本直投到页面、不产生按键事件。
 // WM_CHAR 按窗口句柄直达、与焦点无关(char/direct 仍要先激活目标才能解析焦点子窗口)。
-// 实测背景与产品侧算法见 docs/invariants.md「文本直投（v1.5.0，WM_CHAR 文本层注入）」。
+// 实测背景与产品侧算法见 docs/invariants.md「文本直投」。
 
 // 用法(例: wmcharprobe completion-guard @D:/tmp/cn.txt direct):
 //	wmcharprobe <标题子串> <文本> [char|direct|keys|close]  注入文本后打印标题

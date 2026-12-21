@@ -1,6 +1,6 @@
 // ═══ 观感缩放 ═════════════════════════════════════════
 // 把窗口内宽折成 --ui-scale 写到根元素, 交给 CSS 缩放观感细节: 取值边界与"永不参与"
-// 的完整理由见 docs/invariants.md「其它不变量」与 style.css 的 --ui-scale 处, 取值本身由
+// 的完整理由见 docs/invariants.md「内容缩放与界面几何」与 style.css 的 --ui-scale 处, 取值本身由
 // test/uiScale.test.ts 钉着边界。
 // 挂载时读到的宽度未必是最终值, 故先写一次(免得首帧按 1 渲染再跳)再由 ResizeObserver
 // 持续校准, 只读一次不够。

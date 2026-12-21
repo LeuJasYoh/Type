@@ -31,7 +31,7 @@ type taskRun struct {
 
 // runOutcome 一次注入的落点事实, 终态文案由它决定。
 // clipboardKept 的零值 false 含义却是"剪贴板没保住", 构造 taskRun 时必须显式写
-// true; 同类的零值陷阱(Progress)见 docs/invariants.md「其它不变量」
+// true; 同类的零值陷阱(Progress)见 docs/invariants.md「零值陷阱与工具边界」
 type runOutcome struct {
 	success          bool   // 整条路径是否成功
 	delivered        bool   // 是否有内容真正送达目标窗口
@@ -178,7 +178,7 @@ func (s *TypingService) runInjection(r *taskRun) (aborted bool) {
 }
 
 // runClipboardPath 剪贴板粘贴路径, 三种去向见 dispatchResult; 不完整快照退回
-// 逐字符, 失败后不再退 —— 见 docs/invariants.md「其它不变量」
+// 逐字符, 失败后不再退 —— 见 docs/invariants.md「剪贴板快照与恢复」
 func (s *TypingService) runClipboardPath(r *taskRun) dispatchResult {
 	s.storeStatus(r.gen, &TypingStatus{
 		Phase: PhaseTyping, Message: clipboardStartMessage(r.text), Progress: -1,

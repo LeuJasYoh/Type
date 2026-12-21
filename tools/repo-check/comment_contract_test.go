@@ -3,11 +3,13 @@ package repocheck
 import (
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// longCommentMax 单块连续整行注释的行数上限（docs/comment-style.md「长度预算」）。
+// longCommentMax 单块连续整行注释的行数上限（docs/development.md「注释规范」）。
 const longCommentMax = 10
 
 // TestNoBlockCommentsInGo Go 源码里不许有块注释。
@@ -30,7 +32,7 @@ func TestNoBlockCommentsInGo(t *testing.T) {
 			if !strings.HasPrefix(cg.List[0].Text, "/*") {
 				continue
 			}
-			t.Errorf("%s:%d 出现块注释: 改用整行 //（docs/comment-style.md「长度预算」）",
+			t.Errorf("%s:%d 出现块注释: 改用整行 //（docs/development.md「注释规范」）",
 				rel, fset.Position(cg.Pos()).Line)
 		}
 	}
@@ -96,19 +98,36 @@ func TestCommentBlockBudget(t *testing.T) {
 			got = longLineComments(src, longCommentMax) + longBlockComments(src, longCommentMax)
 		}
 		if got > 0 {
-			t.Errorf("%s 有 %d 个超过 %d 行的注释块: 上移 docs 或拆成多块（docs/comment-style.md「长度预算」）",
+			t.Errorf("%s 有 %d 个超过 %d 行的注释块: 上移 docs 或拆成多块（docs/development.md「注释规范」）",
 				rel, got, longCommentMax)
 		}
 	}
 }
 
-// TestCommentStyleSpecRegistered 规范文件存在, 且以链接形式登记进了 AGENTS.md。
-// 光有路径字符串不够: 规矩写在 AGENTS.md 之外而不进文档地图, 下场就是没人读得到
-func TestCommentStyleSpecRegistered(t *testing.T) {
-	if len(repoFile(t, "docs", "comment-style.md")) == 0 {
-		t.Fatal("docs/comment-style.md 是空的")
+// TestDocsMapCoversAllDocs docs/ 下的每一份文档都必须非空且在 AGENTS.md 登记链接,
+// 防止新增或拆出文档后失联。
+func TestDocsMapCoversAllDocs(t *testing.T) {
+	root := repoRoot(t)
+	agents := repoFile(t, "AGENTS.md")
+	entries, err := os.ReadDir(filepath.Join(root, "docs"))
+	if err != nil {
+		t.Fatalf("读取 docs 目录失败: %v", err)
 	}
-	if !strings.Contains(repoFile(t, "AGENTS.md"), "](docs/comment-style.md)") {
-		t.Error("AGENTS.md 的文档地图里没有指向 docs/comment-style.md 的链接")
+	count := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		count++
+		if len(repoFile(t, "docs", e.Name())) == 0 {
+			t.Errorf("docs/%s 是空的", e.Name())
+		}
+		link := "](docs/" + e.Name() + ")"
+		if !strings.Contains(agents, link) {
+			t.Errorf("AGENTS.md 的文档地图里没有指向 docs/%s 的链接", e.Name())
+		}
+	}
+	if count == 0 {
+		t.Fatal("docs/ 目录下没有找到任何 .md 文档")
 	}
 }

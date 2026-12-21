@@ -1,5 +1,5 @@
 // ═══ IPC Bridge ═══════════════════════════════════════
-// Go 端通过 webview.Bind 注入 window 的全局函数(均返回 Promise)。
+// Go 端经 mygo.BindAs + PreloadScript shim 注入到 window 的全局函数(均返回 Promise)。
 
 import type { TypingStatus } from './types';
 

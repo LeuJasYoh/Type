@@ -70,7 +70,7 @@ func (Injector) SendRune(r rune) bool {
 // SendText 文本直投: 逐 UTF-16 码元经 WM_CHAR 直达前台焦点窗口, 不产生按键事件,
 // 挂在 keydown 层的补全弹窗劫持与括号自动配对均无从触发; \n/\r 属控制字符会被
 // Chromium 过滤, 换行必须走真按键(见 internal/typing 的 sendEscaped)。
-// 实测数据与通道边界见 docs/invariants.md「文本直投（v1.5.0，WM_CHAR 文本层注入）」
+// 实测数据与通道边界见 docs/invariants.md「文本直投」
 func (Injector) SendText(r rune) bool { return sendCharUnitsViaWMChar(r) }
 
 // SendEscape 注入 Esc 真键: 关闭目标编辑器的补全弹窗(其键义劫持的唯一
@@ -135,7 +135,7 @@ func utf16Units(r rune) []uint16 {
 // 代理对拆成两条消息); 全角标点绕行(KEYEVENTF_UNICODE 系统级 bug)与文本直投
 // SendText 共用这条通道。拿不到焦点子窗口时退化为 SendInput: 顶层容器会把
 // WM_CHAR 丢掉, 而 SendMessageTimeout 仍返回成功, "一个字都没进去"会被报成注入成功。
-// 退化后全角标点是否静默出错属已知盲区, 见 docs/invariants.md「文本直投（v1.5.0，WM_CHAR 文本层注入）」
+// 退化后全角标点是否静默出错属已知盲区, 见 docs/invariants.md「文本直投」
 func sendCharUnitsViaWMChar(r rune) bool {
 	hwnd := focusedHWND()
 	if hwnd == 0 {

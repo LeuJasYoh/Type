@@ -17,14 +17,14 @@ jobs:
   verify:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           # Node 主版本只写在 .node-version 一处: 产品的字节级可复现性依赖它
           # (换主版本会改变 vite/rollup 产出的转义与 chunk 命名, 见产物漂移检查),
@@ -86,7 +86,7 @@ jobs:
 
       # 前端格式检查: 必须是 --check(非改写) —— 会改写命令等于没装闸门。
       # index.html 被 .prettierignore 排除: 里面定主题的内联脚本刻意压成一行,
-      # 且必须排在入口脚本之前(见 docs/invariants.md「主题的首帧接线有三处约定」)
+      # 且必须排在入口脚本之前(见 docs/invariants.md「界面玻璃与主题」)
       - name: 前端格式检查
         run: npm --prefix frontend run format:check
 

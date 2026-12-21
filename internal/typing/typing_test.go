@@ -299,7 +299,7 @@ func waitTerminal(t *testing.T, svc *TypingService) TypingStatus {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if st := svc.Status(); isTerminal(st.Phase) {
-			return *st
+			return st
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
@@ -323,7 +323,7 @@ func TestServiceInitialState(t *testing.T) {
 		t.Fatalf("初始 phase = %s, want idle", st.Phase)
 	}
 	if st.Message != "" || st.SecondsLeft != 0 || st.TargetWindow != "" {
-		t.Errorf("初始状态的消息/秒数/目标窗口应为零值, got %+v", *st)
+		t.Errorf("初始状态的消息/秒数/目标窗口应为零值, got %+v", st)
 	}
 	if st.Progress != -1 {
 		t.Errorf("初始 progress = %d, want -1(隐藏); 0 会让前端画出空进度轨道", st.Progress)
@@ -624,9 +624,9 @@ func TestSupersededTaskTimeoutDoesNotOverwriteNewerTask(t *testing.T) {
 	if _, err := svc.Cancel(); err != nil {
 		t.Fatalf("第二次 Cancel 失败: %v", err)
 	}
-	before := *svc.Status()
+	before := svc.Status()
 	svc.storeStatus(2, &TypingStatus{Phase: PhaseError, Message: msgPreviousTaskStuck, Progress: -1})
-	if after := svc.Status(); *after != before {
+	if after := svc.Status(); after != before {
 		t.Errorf("过代任务的状态写入没被丢弃: %s/%q → %s/%q", before.Phase, before.Message, after.Phase, after.Message)
 	}
 
@@ -773,7 +773,7 @@ func TestCancelDoesNotOverwriteFinishedTask(t *testing.T) {
 	if _, err := svc.Cancel(); err != nil {
 		t.Fatalf("Cancel 失败: %v", err)
 	}
-	if st := svc.Status(); *st != done {
+	if st := svc.Status(); st != done {
 		t.Errorf("已完成的结局被取消盖掉了: %s/%q → %s/%q", done.Phase, done.Message, st.Phase, st.Message)
 	}
 	if calls := inj.calls(); len(calls) != 2 {
@@ -799,7 +799,7 @@ func TestCancelKeepsFailureReason(t *testing.T) {
 	if _, err := svc.Cancel(); err != nil {
 		t.Fatalf("Cancel 失败: %v", err)
 	}
-	if st := svc.Status(); *st != done {
+	if st := svc.Status(); st != done {
 		t.Errorf("失败原因被取消盖掉了: %s/%q → %s/%q", done.Phase, done.Message, st.Phase, st.Message)
 	}
 }
@@ -834,7 +834,7 @@ func TestAsciiTyping(t *testing.T) {
 	var svc *TypingService
 	svc = newTestService(inj, &fakeClipboard{}, func(time.Duration) {
 		mu.Lock()
-		history = append(history, *svc.Status())
+		history = append(history, svc.Status())
 		mu.Unlock()
 	})
 
@@ -1545,7 +1545,7 @@ func TestCountdownPreviewFollowsCurrentForeground(t *testing.T) {
 			fg.set(2, "浏览器", false) // 最后一秒切回目标
 		}
 		mu.Lock()
-		history = append(history, *svc.Status())
+		history = append(history, svc.Status())
 		mu.Unlock()
 	}
 
@@ -1588,7 +1588,7 @@ func TestCountdownTicksAndSecondBoundaries(t *testing.T) {
 	svc.sleep = func(time.Duration) {
 		sleeps++
 		mu.Lock()
-		history = append(history, *svc.Status())
+		history = append(history, svc.Status())
 		mu.Unlock()
 	}
 
@@ -1641,7 +1641,7 @@ func TestCountdownPreviewFollowsSwitchWithinOneTick(t *testing.T) {
 			fg.set(2, "浏览器", false)
 		}
 		mu.Lock()
-		history = append(history, *svc.Status())
+		history = append(history, svc.Status())
 		mu.Unlock()
 	}
 
