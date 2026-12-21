@@ -44,6 +44,16 @@ func TestShutdownCancelsAndWaitsForInflightTask(t *testing.T) {
 		close(done)
 	}()
 
+	// 等 Shutdown 真正置位取消标志并写入取消态后, 再放行在途任务(消除 goroutine 调度竞态)
+	deadline := time.Now().Add(time.Second)
+	for svc.Status().Phase != PhaseCancel {
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatal("Shutdown 未能及时写入取消状态")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
 	// 放行在途任务, Shutdown 应随即返回
 	close(release)
 	select {
