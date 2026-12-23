@@ -37,7 +37,7 @@ go test -count=1 -race ./...
 go test -count=1 ./tools/repo-check
 
 # 产物 PE 资源读回校验
-go run ./tools/pecheck -exe Type.exe -version 2.0.2 -arch amd64
+go run ./tools/pecheck -exe Type.exe -version <版本> -arch amd64
 
 # 前端格式、类型与单测
 cd frontend; npm run format:check; npm run typecheck; npm test

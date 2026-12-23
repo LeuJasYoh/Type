@@ -94,7 +94,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 $env:GOARCH = "arm64"; go build -trimpath -ldflags="-H windowsgui -s -w" -o Type-arm64.exe ./cmd/type
 
 # 产物资源读回校验（核对 PE 架构、版本信息、图标与 PerMonitorV2 DPI manifest）
-go run ./tools/pecheck -exe Type.exe -version 2.0.2 -arch amd64
+go run ./tools/pecheck -exe Type.exe -version <版本> -arch amd64
 
 # Go 代码校验（含 tools/repo-check 仓库治理闸门）
 gofmt -l ./cmd ./internal ./tools
