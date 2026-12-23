@@ -6,11 +6,14 @@
 package main
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/LeuJasYoh/type/internal/ocr"
 	"github.com/LeuJasYoh/type/internal/typing"
 	"github.com/LeuJasYoh/type/internal/web"
 	"github.com/LeuJasYoh/type/internal/win32"
@@ -37,14 +40,23 @@ window.cancelTyping = function(){ return window.mygo.call("Type.CancelTyping"); 
 window.toggleTopmost = function(){ return window.mygo.call("Type.ToggleTopmost"); };
 window.getTopmost = function(){ return window.mygo.call("Type.GetTopmost"); };
 window.getTypingStatus = function(){ return window.mygo.call("Type.GetTypingStatus"); };
+window.startQueueTyping = function(){ return window.mygo.call.apply(window.mygo, ["Type.StartQueueTyping"].concat(Array.prototype.slice.call(arguments))); };
+window.continueTyping = function(){ return window.mygo.call("Type.ContinueTyping"); };
+window.getOcrLanguages = function(){ return window.mygo.call("Type.GetOcrLanguages"); };
+window.recognizeImage = function(){ return window.mygo.call.apply(window.mygo, ["Type.RecognizeImage"].concat(Array.prototype.slice.call(arguments))); };
+window.getHotkeyStatus = function(){ return window.mygo.call("Type.GetHotkeyStatus"); };
 `
 
 // typeService 是前端可调用的绑定服务。Bind 必须早于 App.Run, 而窗口到
 // WhenReady 才存在, 所以依赖在 attach 里补齐, 方法先查就绪再转发。
 type typeService struct {
-	mu  sync.Mutex
-	svc *typing.TypingService
-	win *mygo.Window
+	mu         sync.Mutex
+	svc        *typing.TypingService
+	win        *mygo.Window
+	ocr        *ocr.Service
+	hotkey     *win32.GlobalHotkey
+	hotkeyStop chan struct{}
+	hotkeyErr  string
 }
 
 func (s *typeService) attach(win *mygo.Window) {
@@ -54,6 +66,31 @@ func (s *typeService) attach(win *mygo.Window) {
 	// 前台探测带自身窗口句柄, 用于"焦点仍在 Type 自身"的判定。
 	s.svc = typing.NewTypingService(win32.Injector{}, win32.Clipboard{},
 		win32.Foreground{HWND: win.NativeHandle()})
+	s.ocr = ocr.New()
+
+	// 全局热键是"继续下一段"的便捷入口, 不是唯一入口: 组合被其他程序占用时
+	// 只记录状态供界面提示, 用户仍可点按钮继续, 应用照常启动。
+	// 注册在独立消息线程上, 不占用 WebView2 主消息循环。
+	h := win32.NewGlobalHotkey(win32.MOD_CONTROL|win32.MOD_ALT|win32.MOD_NOREPEAT, win32.VK_RETURN)
+	if err := h.Start(); err != nil {
+		s.hotkeyErr = err.Error()
+	} else {
+		s.hotkey = h
+		stop := make(chan struct{})
+		s.hotkeyStop = stop
+		svc := s.svc
+		go func() {
+			for {
+				select {
+				case <-h.Events():
+					// 只有 waiting 阶段接受继续; 其余阶段忽略, 连按也不会自动放行后续段。
+					_, _ = svc.ContinueQueue()
+				case <-stop:
+					return
+				}
+			}
+		}()
+	}
 }
 
 func (s *typeService) service() (*typing.TypingService, error) {
@@ -74,7 +111,16 @@ func (s *typeService) window() (*mygo.Window, error) {
 	return s.win, nil
 }
 
-// 以下五个方法对应冻结的跨端绑定名, 参数顺序与返回类型由 contract_test.go 钉住。
+func (s *typeService) ocrService() (*ocr.Service, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ocr == nil {
+		return nil, fmt.Errorf("界面尚未就绪")
+	}
+	return s.ocr, nil
+}
+
+// 以下方法对应冻结的跨端绑定名, 参数顺序与返回类型由 contract_test.go 钉住。
 
 func (s *typeService) StartTyping(text string, delay int, forceRaw bool, textDirect bool) (string, error) {
 	svc, err := s.service()
@@ -100,8 +146,103 @@ func (s *typeService) GetTypingStatus() (typing.TypingStatus, error) {
 	return svc.Status(), nil
 }
 
+// StartQueueTyping 启动多段输入; 参数顺序与单段 Start 保持一致, 首参换成段列表。
+func (s *typeService) StartQueueTyping(segments []string, delay int, forceRaw bool, textDirect bool) (string, error) {
+	svc, err := s.service()
+	if err != nil {
+		return "", err
+	}
+	return svc.StartQueue(segments, delay, forceRaw, textDirect)
+}
+
+// ContinueTyping 供界面按钮调用, 放行多段任务当前等待的下一段。
+func (s *typeService) ContinueTyping() (string, error) {
+	svc, err := s.service()
+	if err != nil {
+		return "", err
+	}
+	// 界面按钮会把 Type 自己带到前台; 先由后端把焦点还给目标窗口, 再放行。
+	return svc.ContinueQueueFromButton(win32.ActivateWindow)
+}
+
+// GetOcrLanguages 返回本机可用的 OCR 语言标签; 没有语言时返回空数组而不是 null,
+// 前端据此渲染下拉框, null 会让 .map 直接报错。
+func (s *typeService) GetOcrLanguages() ([]string, error) {
+	o, err := s.ocrService()
+	if err != nil {
+		return nil, err
+	}
+	langs, err := o.Languages()
+	if err != nil {
+		return nil, err
+	}
+	if langs == nil {
+		langs = []string{}
+	}
+	return langs, nil
+}
+
+// RecognizeImage 识别一张截图。imageDataURL 可以是 data URL, 也可以是纯 base64;
+// language 为空表示自动选择。识别需要启动系统 OCR, 耗时可能达数秒; MyGo 的每次
+// 绑定调用都在独立 goroutine 上执行, 不会阻塞界面线程。
+func (s *typeService) RecognizeImage(imageDataURL string, language string) (ocr.Result, error) {
+	o, err := s.ocrService()
+	if err != nil {
+		return ocr.Result{}, err
+	}
+	data, err := decodeImageDataURL(imageDataURL)
+	if err != nil {
+		return ocr.Result{}, err
+	}
+	return o.RecognizeWithLanguage(data, language)
+}
+
+// GetHotkeyStatus 返回空串表示全局热键已就绪; 非空时界面应隐藏/改写快捷键提示,
+// 并保留"继续下一段"按钮作为退路。
+func (s *typeService) GetHotkeyStatus() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.svc == nil {
+		return "", fmt.Errorf("界面尚未就绪")
+	}
+	return s.hotkeyErr, nil
+}
+
+// decodeImageDataURL 剥掉 data URL 前缀后按 base64 解码; 不做 MIME 白名单,
+// 真正的图片格式由 OCR 层按文件头校验。
+func decodeImageDataURL(raw string) ([]byte, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, fmt.Errorf("请先选择要识别的截图")
+	}
+	if strings.HasPrefix(raw, "data:") {
+		comma := strings.IndexByte(raw, ',')
+		if comma < 0 {
+			return nil, fmt.Errorf("图片数据格式不正确")
+		}
+		raw = raw[comma+1:]
+	}
+	data, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, fmt.Errorf("图片数据无法读取, 请重新截图或选择图片")
+	}
+	return data, nil
+}
+
 func (s *typeService) shutdown() {
-	if svc, err := s.service(); err == nil {
+	s.mu.Lock()
+	svc := s.svc
+	h := s.hotkey
+	stop := s.hotkeyStop
+	s.hotkey = nil
+	s.hotkeyStop = nil
+	s.mu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	if h != nil {
+		h.Stop()
+	}
+	if svc != nil {
 		svc.Shutdown(500 * time.Millisecond)
 	}
 }

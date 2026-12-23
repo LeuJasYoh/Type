@@ -11,6 +11,16 @@
 - **`Cancel` 不覆盖已落定的成功或错误终态**：当前 `Status().Phase` 已是 `PhaseSuccess` 或 `PhaseError` 时，`Cancel` 直接返回，不改写状态也不递增代数，避免用户误以为未送达而重复启动。
 - **窗口关闭收尾（`Shutdown`）**：`cmd/type/main.go` 在 `win.OnClosed` 中调用 `svc.Shutdown(500 * time.Millisecond)`，置 `cancelFlag` 并等待在途任务的 `prev.done`，确保刚发出 `Ctrl+V` 的剪贴板任务有时间恢复用户原剪贴板后再退出进程。
 
+## 多段输入队列
+
+- **校验与占槽同处启动临界区之前**：`StartQueue` 在调用 `start` 前校验段列表非空、逐段非空与 `delay` 区间；任一段剔除 `\r` 后为空时按从 1 起的段号返回 `第 N 段无内容可输入`，不写状态、不占任务槽。段切片在启动时复制，调用方后续修改原切片不影响在途任务。
+- **等待态是非终止态且轮询必须继续**：`PhaseWaiting` 仅表示某段已成功送达、正在等用户切到下一个输入框；前端轮询只在 `success` / `error` / `cancel` 停止，`waiting` 期间必须继续轮询，否则按下全局快捷键后界面不会更新。
+- **`slot.waiting` 先于状态写入置位**：`enterWaiting` 必须先置 `waiting`、清 `continuePending` 并递增 `waitGen`，再写 `PhaseWaiting` 状态，防止用户在看到等待态之前就按快捷键导致指令丢失。
+- **一次等待最多接受一次继续指令**：`ContinueQueue` 在 `s.mu` 内检查 `prevTask != nil && prevTask.waiting`，用 `continuePending` 合并重复按键，仅向容量 1 的 `continueCh` 非阻塞投递；跨段不保留继续令牌，禁止连按快捷键自动放行后续段。非等待态返回 `当前没有等待继续的多段输入`。
+- **按钮认领必须绑定等待代次**：`ContinueQueueFromButton` 在激活目标窗口之前先在 `s.mu` 内检查并占用 `continuePending`，记下 `waitGen` 与 `targetID`，然后才激活目标、等待 150ms 并投递。双击、连点或热键并发时，后来者直接返回 `queued` 而不激活、不投递；150ms 内任务若已取消、结束或进入下一段等待，`waitGen` 不再匹配，这次点击必须作为无害空操作丢弃，绝不能自动放行第三段。已经不在等待态的迟到按钮点击返回 `ignored` 而非错误，避免界面把已成功/已取消的任务覆盖成失败。`Cancel` 在同一临界区内清 `waiting`/`continuePending`、递增 `waitGen` 并发出停止信号，因此取消后的按钮认领直接失败、不激活目标；已认领但尚未激活或尚未投递的点击在激活前与投递前都复查取消标志和代次，失效即丢弃。`waitForContinue` 重新进入等待前也在锁内复查 `cancelled`，已取消的任务不会被重新置回 `waiting`。
+- **按钮路径核对目标，热键路径允许重新采样**：`continueCh` 携带按钮在等待时锁定的 `TargetID`（热键路径投递 0）。`waitForContinue` 被唤醒后清 `waiting`/`continuePending` 并重新采样前台；按钮路径若发现采样到的顶层窗口不是自己激活的那个（150ms 内被别的窗口抢走），必须恢复等待、递增 `waitGen` 并写回常规等待提示，不消费该段、不注入。热键路径（期望值为 0）仍接受用户切到的任意非自身窗口；若采样为 `Self` 或 `ID == 0`，恢复 `waiting`、写 `焦点仍在 Type：…` 提示并继续等待下一次指令。重新采样得到的目标窗口成为下一段的锁定目标，因此每段可输入到不同的输入框/窗口。
+- **失败、取消与剪贴板未恢复即终止整个队列**：首段或后续任一段注入失败、焦点漂移、用户取消、应用关闭，或某段使用剪贴板路径后未能恢复原剪贴板（即使该段已送达），都立即结束整个队列，不进入下一段等待态；`segmentsDone` 只统计真正送达的段数，终态/取消态保留段号、段数与完成数供界面展示。
+
 ## 焦点锁定与漂移防护
 
 - **单次原子采样**：`Foreground.Sample()` 在一次调用内同时取出顶层窗口标识 `ID`、窗口标题 `Title` 与是否自身窗口 `Self`，避免分步调用在切窗间隙读出矛盾组合。
@@ -48,6 +58,17 @@
 
 - **纯页面内液态玻璃**：毛玻璃卡片依靠 CSS `backdrop-filter` 叠加 `#app` 内置冷光与 SVG 等高线背景层实现；宿主窗口保持不透明，设置 `BackgroundColor: "light-dark(#edf4fd, #0c0f12)"` 与页面背景色同源，避免启动首帧闪白。环境层漂移动画在 `prefers-reduced-motion: reduce` 下自动静止。
 - **首帧主题单一判定与无源存储兜底**：正式构建通过 `page.LoadHTML(web.IndexHTML, "")` 加载页面，文档源为 `about:blank`（null origin），访问 `localStorage` 会抛 `SecurityError`。首帧主题判定只允许写在 `frontend/index.html` 排在模块入口之前的内联防闪烁脚本中；`useTheme.ts` 启动时直接读取 `<html>` 上是否已有 `.dark` 类，切换时用 `try/catch` 安全包装写入同一个 `type-theme` 键名（不可用时退回当次会话内存态）。
+
+## 截图 OCR 与全局快捷键
+
+- **本机离线识别边界**：`internal/ocr` 通过内嵌的 `ocr.ps1` 调用 Windows 10/11 自带的 `Windows.Media.Ocr`（WinRT），不联网、不引入第三方 OCR 依赖。默认单次超时 30 秒；图片上限 20 MiB，仅接受 PNG/JPEG/BMP/GIF/TIFF；超过 10000 像素边长时由脚本等比缩小并在 `warning` 中告知，可能影响小字识别。非 Windows 构建走 `ocr_other.go` 占位并返回明确的不支持错误。
+- **每次识别使用独立临时文件并清理**：图片字节写入系统临时目录下的独立子目录后交给 PowerShell 读取，识别结束（无论成功、超时或错误）必须清理该子目录，避免截图残留在磁盘上。
+- **OCR 结果字段与可选 warning**：`ocr.Result` 的 JSON 字段为 `text`、`language`、`warning`，均不可省略（`warning` 始终存在，可为空串）；前端镜像在 `frontend/src/types.ts`，由 `cmd/type/contract_test.go` 核对。
+- **OCR 在独立 goroutine 中执行，不阻塞界面线程**：`mygo` 的 `handleCall` 为每次绑定调用另起 goroutine；`RecognizeImage` 可在其中同步等待 PowerShell 进程，但 `GetOcrLanguages`/`RecognizeImage` 仍不得在 `s.mu` 等状态锁内执行，避免影响状态轮询与取消。
+- **截图读取与上传前校验双端一致**：前端 `ocrInput.ts` 将图片限制为 20 MiB 与五种 MIME 类型后才读成 data URL；后端再次按字节校验（不信任前端）。`decodeImageDataURL` 同时接受带 `data:...;base64,` 前缀与裸 base64，解码失败的错误文案属于契约。
+- **全局快捷键使用专用消息线程**：`internal/win32/hotkey_windows.go` 的 `GlobalHotkey` 在独立 goroutine 中 `runtime.LockOSThread`，先 `PeekMessageW(..., PM_NOREMOVE)` 建立消息队列，再 `RegisterHotKey(0, 1, MOD_CONTROL|MOD_ALT|MOD_NOREPEAT, VK_RETURN)`，在同一线程 `GetMessageW` 循环接收 `WM_HOTKEY`，退出时同线程 `UnregisterHotKey`。严禁把热键窗口/消息循环挂到 MyGo 的 WebView2 主消息循环上。
+- **热键事件容量 1、永不阻塞且不关闭**：`Events()` 返回容量 1 的 channel，消息线程用非阻塞发送合并重复触发；`Stop()` 通过 `PostThreadMessageW(WM_QUIT)` 唤醒线程并等待其反注册退出，返回后清空未读通知；`Start`/`Stop` 可重复调用并由互斥锁串行化。`Events` 通道不随 `Stop` 关闭，重启后复用。
+- **热键注册失败不阻断启动**：`attach` 中 `Start()` 失败只记录 `hotkeyErr`，不阻止窗口创建；`GetHotkeyStatus` 将失败原因交给界面显示，用户仍可点击「继续下一段」。热键 goroutine 监听 `Events` 调用 `ContinueQueue` 并忽略“当前不在等待态”的错误；`shutdown` 时先关闭 stop 通道再 `Stop` 热键，避免退出后继续投递。
 
 ## 启动与单实例
 

@@ -14,11 +14,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/LeuJasYoh/type/internal/ocr"
 	"github.com/LeuJasYoh/type/internal/typing"
 )
 
-// contractBindNames 五个绑定名, 前端 window 上必须是同名的这五个
-var contractBindNames = []string{"startTyping", "cancelTyping", "toggleTopmost", "getTopmost", "getTypingStatus"}
+// contractBindNames 跨端绑定名, 前端 window 上必须是同名的这一组
+var contractBindNames = []string{
+	"startTyping", "cancelTyping", "toggleTopmost", "getTopmost", "getTypingStatus",
+	"startQueueTyping", "continueTyping", "getOcrLanguages", "recognizeImage", "getHotkeyStatus",
+}
 
 var (
 	shimDefRE   = regexp.MustCompile(`(?m)^window\.([A-Za-z]+)\s*=`)
@@ -60,6 +64,8 @@ func TestShimTargetsExist(t *testing.T) {
 	want := map[string]bool{
 		"StartTyping": true, "CancelTyping": true, "ToggleTopmost": true,
 		"GetTopmost": true, "GetTypingStatus": true,
+		"StartQueueTyping": true, "ContinueTyping": true, "GetOcrLanguages": true,
+		"RecognizeImage": true, "GetHotkeyStatus": true,
 	}
 	got := map[string]bool{}
 	for _, m := range shimCallRE.FindAllStringSubmatch(src, -1) {
@@ -199,9 +205,85 @@ func TestFrontendMirrorsBindNames(t *testing.T) {
 	if want := "startTyping(text: string, delay: number, forceRaw: boolean, textDirect: boolean): Promise<string>;"; !strings.Contains(src, want) {
 		t.Errorf("ipc.ts 的 window 接口里 startTyping 的声明与约定不符, want %q", want)
 	}
-	for _, name := range []string{"cancelTyping", "toggleTopmost", "getTopmost", "getTypingStatus"} {
+	for _, name := range []string{
+		"cancelTyping", "toggleTopmost", "getTopmost", "getTypingStatus",
+		"continueTyping", "getOcrLanguages", "getHotkeyStatus",
+	} {
 		if args, ok := exported[name]; ok && strings.TrimSpace(args) != "" {
 			t.Errorf("ipc.ts 的 %s 应当无参, 实际 (%s)", name, args)
+		}
+	}
+
+	// 多段输入与 OCR 的参数同样是按位置传递的, 顺序不能互换。
+	const wantQueueArgs = "segments: string[], delay: number, forceRaw: boolean, textDirect: boolean"
+	if args, ok := exported["startQueueTyping"]; ok && args != wantQueueArgs {
+		t.Errorf("ipc.ts 的 startQueueTyping 参数 = %q, want %q", args, wantQueueArgs)
+	}
+	if want := "window.startQueueTyping(segments, delay, forceRaw, textDirect)"; !strings.Contains(src, want) {
+		t.Errorf("ipc.ts 没有按 %q 原样转发多段输入参数", want)
+	}
+	if want := "startQueueTyping(segments: string[], delay: number, forceRaw: boolean, textDirect: boolean): Promise<string>;"; !strings.Contains(src, want) {
+		t.Errorf("ipc.ts 的 window 接口里 startQueueTyping 的声明与约定不符, want %q", want)
+	}
+	const wantOcrArgs = "imageBase64: string, language: string"
+	if args, ok := exported["recognizeImage"]; ok && args != wantOcrArgs {
+		t.Errorf("ipc.ts 的 recognizeImage 参数 = %q, want %q", args, wantOcrArgs)
+	}
+	if want := "window.recognizeImage(imageBase64, language)"; !strings.Contains(src, want) {
+		t.Errorf("ipc.ts 没有按 %q 原样转发图片识别参数", want)
+	}
+	if want := "recognizeImage(imageBase64: string, language: string): Promise<OcrResult>;"; !strings.Contains(src, want) {
+		t.Errorf("ipc.ts 的 window 接口里 recognizeImage 的声明与约定不符, want %q", want)
+	}
+	if want := "getHotkeyStatus(): Promise<string>;"; !strings.Contains(src, want) {
+		t.Errorf("ipc.ts 的 window 接口里缺少 getHotkeyStatus 声明, want %q", want)
+	}
+}
+
+// 多段输入、OCR 与快捷键状态的绑定签名冻结。前端按位置传参、按字段读结果,
+// 任一顺序或类型漂移都不会被两侧编译器发现。
+func TestQueueOcrAndHotkeySignaturesFrozen(t *testing.T) {
+	typ := reflect.TypeOf(&typeService{})
+	errType := reflect.TypeOf((*error)(nil)).Elem()
+	cases := []struct {
+		name string
+		in   []reflect.Type
+		out  []reflect.Type
+	}{
+		{
+			name: "StartQueueTyping",
+			in:   []reflect.Type{reflect.TypeOf([]string(nil)), reflect.TypeOf(int(0)), reflect.TypeOf(false), reflect.TypeOf(false)},
+			out:  []reflect.Type{reflect.TypeOf(""), errType},
+		},
+		{name: "ContinueTyping", out: []reflect.Type{reflect.TypeOf(""), errType}},
+		{name: "GetOcrLanguages", out: []reflect.Type{reflect.TypeOf([]string(nil)), errType}},
+		{
+			name: "RecognizeImage",
+			in:   []reflect.Type{reflect.TypeOf(""), reflect.TypeOf("")},
+			out:  []reflect.Type{reflect.TypeOf(ocr.Result{}), errType},
+		},
+		{name: "GetHotkeyStatus", out: []reflect.Type{reflect.TypeOf(""), errType}},
+	}
+	for _, c := range cases {
+		m, ok := typ.MethodByName(c.name)
+		if !ok {
+			t.Errorf("typeService 缺少 %s 方法", c.name)
+			continue
+		}
+		// 方法表达式的第 0 个入参是接收者, 跳过它再比较。
+		if m.Type.NumIn() != len(c.in)+1 || m.Type.NumOut() != len(c.out) {
+			t.Errorf("%s 签名 = %v, 参数/返回个数不符", c.name, m.Type)
+			continue
+		}
+		for i, want := range c.in {
+			if got := m.Type.In(i + 1); got != want {
+				t.Errorf("%s 第 %d 个参数 = %v, want %v", c.name, i+1, got, want)
+			}
+		}
+		for i, want := range c.out {
+			if got := m.Type.Out(i); got != want {
+				t.Errorf("%s 第 %d 个返回值 = %v, want %v", c.name, i+1, got, want)
+			}
 		}
 	}
 }
@@ -247,6 +329,7 @@ func packageGoSource(t *testing.T, dir ...string) string {
 
 var (
 	tsStatusBodyRE = regexp.MustCompile(`(?s)export interface TypingStatus \{(.*?)\n\}`)
+	tsOcrBodyRE    = regexp.MustCompile(`(?s)export interface OcrResult \{(.*?)\n\}`)
 	tsFieldRE      = regexp.MustCompile(`(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)\??\s*:`)
 	tsPhaseBodyRE  = regexp.MustCompile(`(?s)export type TypingPhase =(.*?);`)
 	tsPhaseLitRE   = regexp.MustCompile(`'([a-z]+)'`)
@@ -312,6 +395,43 @@ func TestFrontendTypesStatusFields(t *testing.T) {
 		}
 		if fieldType := strings.TrimSpace(m[1]); fieldType != ty {
 			t.Errorf("types.ts 的 %s 类型 = %q, want %q", name, fieldType, ty)
+		}
+	}
+}
+
+// OcrResult 的 JSON 键以 ocr.Result 的 tag 为准: 前端靠 text/language/warning 三个键
+// 展示结果。Go 端带 omitempty 的键在前端必须声明为可选, 否则类型检查说"必有"而运行时
+// 读到 undefined。见 docs/behavior-contract.md「行为契约（冻结，改动需双端同步）」
+func TestFrontendTypesOcrResultFields(t *testing.T) {
+	body := tsOcrBodyRE.FindStringSubmatch(repoFile(t, "frontend", "src", "types.ts"))
+	if body == nil {
+		t.Fatal("frontend/src/types.ts 里找不到 export interface OcrResult")
+	}
+	got := map[string]bool{} // 键 -> 是否可选
+	for _, m := range regexp.MustCompile(`(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)(\?)?\s*:`).FindAllStringSubmatch(body[1], -1) {
+		got[m[1]] = m[2] == "?"
+	}
+	rt := reflect.TypeOf(ocr.Result{})
+	want := map[string]bool{}
+	for i := 0; i < rt.NumField(); i++ {
+		tag := rt.Field(i).Tag.Get("json")
+		name, opts, _ := strings.Cut(tag, ",")
+		if name == "" || name == "-" {
+			t.Fatalf("ocr.Result.%s 缺少 json tag", rt.Field(i).Name)
+		}
+		want[name] = strings.Contains(opts, "omitempty")
+	}
+	for name, optional := range want {
+		gotOptional, ok := got[name]
+		if !ok {
+			t.Errorf("types.ts 的 OcrResult 缺少字段 %q (Go 端有这个 JSON 键)", name)
+		} else if gotOptional != optional {
+			t.Errorf("types.ts 的 OcrResult.%s 可选性 = %v, Go 端 omitempty = %v", name, gotOptional, optional)
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			t.Errorf("types.ts 的 OcrResult 多出字段 %q (Go 端没有这个 JSON 键)", name)
 		}
 	}
 }
@@ -471,5 +591,72 @@ func TestUiScaleBaseMatchesWindowFloor(t *testing.T) {
 	if m[1] != gs[0][1] {
 		t.Errorf("前端缩放基准 BASE_WIDTH = %s, MyGo 窗口宽度下限 minWindowW = %s: 两者必须一致",
 			m[1], gs[0][1])
+	}
+}
+
+// 截图识字、多段输入与全局快捷键的新增用户文案同属发布契约: 它们分布在 Go 包、
+// 装配层与 Vue/TS 前端, 任何一处被改写都会让界面提示与行为契约文档脱节。
+// 见 docs/behavior-contract.md「截图识字、多段输入与快捷键文案」
+func TestQueueOcrAndHotkeyLiteralsFrozen(t *testing.T) {
+	typingSrc := packageGoSource(t, "internal", "typing")
+	for _, want := range []string{
+		`ContinueHotkeyLabel = "Ctrl+Alt+Enter"`,
+		`"第 %d 段无内容可输入"`,
+		`"第 %d 段输入完成，请点击下一个输入框后按 "`,
+		`"焦点仍在 Type：请先点击下一个输入框，再按 "`,
+		`"当前没有等待继续的多段输入"`,
+	} {
+		if !strings.Contains(typingSrc, want) {
+			t.Errorf("internal/typing 缺少冻结文案片段 %q", want)
+		}
+	}
+
+	ocrSrc := packageGoSource(t, "internal", "ocr")
+	for _, want := range []string{
+		`"图片内容为空"`,
+		`"图片超过 20 MiB 上限"`,
+		`"不支持的图片格式"`,
+		`"Windows OCR 不可用"`,
+		`"未安装 OCR 语言包"`,
+		`"指定的 OCR 语言未安装"`,
+		`"OCR 识别超时"`,
+		`"未识别到文字，请截取更清晰、文字更大的区域后重试。"`,
+	} {
+		if !strings.Contains(ocrSrc, want) {
+			t.Errorf("internal/ocr 缺少冻结文案 %q", want)
+		}
+	}
+
+	mainSrc := mainSource(t)
+	for _, want := range []string{
+		`"请先选择要识别的截图"`,
+		`"图片数据格式不正确"`,
+		`"图片数据无法读取, 请重新截图或选择图片"`,
+	} {
+		if !strings.Contains(mainSrc, want) {
+			t.Errorf("cmd/type/main.go 缺少冻结文案 %q", want)
+		}
+	}
+
+	appVue := repoFile(t, "frontend", "src", "App.vue")
+	for _, want := range []string{
+		`继续下一段（快捷键 Ctrl+Alt+Enter）`,
+		`全局快捷键暂不可用，请点击「继续下一段」。`,
+	} {
+		if !strings.Contains(appVue, want) {
+			t.Errorf("frontend/src/App.vue 缺少冻结文案 %q", want)
+		}
+	}
+
+	inputTs := repoFile(t, "frontend", "src", "ocrInput.ts")
+	for _, want := range []string{
+		`不支持的图片格式，请使用 PNG、JPEG、BMP、GIF 或 TIFF 截图`,
+		`图片内容为空`,
+		`图片过大，上限为 20 MB`,
+		`读取图片失败`,
+	} {
+		if !strings.Contains(inputTs, want) {
+			t.Errorf("frontend/src/ocrInput.ts 缺少冻结文案 %q", want)
+		}
 	}
 }

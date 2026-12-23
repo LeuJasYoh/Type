@@ -2,7 +2,14 @@
 // 封装 startTyping/cancelTyping 的生命周期与 getTypingStatus 轮询。
 
 import { getCurrentScope, onScopeDispose, ref } from 'vue';
-import { cancelTyping, errMsg, getTypingStatus, startTyping } from '../ipc';
+import {
+  cancelTyping,
+  continueTyping,
+  errMsg,
+  getTypingStatus,
+  startQueueTyping,
+  startTyping,
+} from '../ipc';
 import type { TypingPhase, TypingStatus } from '../types';
 
 function isTerminal(phase: TypingPhase): boolean {
@@ -15,6 +22,9 @@ const statusOf = (
 ): TypingStatus => ({
   secondsLeft: 0,
   targetWindow: '',
+  segmentIndex: 0,
+  segmentCount: 0,
+  segmentsDone: 0,
   ...s,
 });
 
@@ -107,6 +117,77 @@ export function useTypingTask() {
     }
   }
 
+  // 多段输入: 每段依次输入, 段间停在 waiting 等用户把焦点切到下一个输入框,
+  // 再通过全局快捷键或界面按钮继续。等待期间 isRunning 保持 true, 取消键可用。
+  async function startQueue(
+    segments: string[],
+    delay: number,
+    forceRaw: boolean,
+    textDirect: boolean,
+  ): Promise<void> {
+    if (isRunning.value) return;
+
+    const cleaned = segments.map((s) => s.replace(/\r/g, ''));
+    if (cleaned.length === 0) {
+      status.value = statusOf({ phase: 'error', message: '请输入要模拟键入的文本', progress: -1 });
+      return;
+    }
+    const emptyIndex = cleaned.findIndex((s) => s.length === 0);
+    if (emptyIndex >= 0) {
+      status.value = statusOf({
+        phase: 'error',
+        message: `第 ${emptyIndex + 1} 段无内容可输入`,
+        progress: -1,
+      });
+      return;
+    }
+
+    isRunning.value = true;
+    status.value = statusOf({
+      phase: 'countdown',
+      message: `剩余 ${delay} 秒 — 请聚焦目标窗口...`,
+      progress: -1,
+      secondsLeft: delay,
+      segmentIndex: 0,
+      segmentCount: cleaned.length,
+      segmentsDone: 0,
+    });
+
+    try {
+      await startQueueTyping(segments, delay, forceRaw, textDirect);
+      if (!isRunning.value) return;
+      startPolling();
+    } catch (err: unknown) {
+      stopPolling();
+      isRunning.value = false;
+      status.value = statusOf({ phase: 'error', message: errMsg(err), progress: -1 });
+    }
+  }
+
+  // 请求继续下一段。焦点仍在 Type 时后端会保持 waiting 并更新提示,
+  // 所以这里不乐观改状态, 交给下一拍轮询呈现真实结果。
+  async function continueQueue(): Promise<void> {
+    if (!isRunning.value) return;
+    try {
+      await continueTyping();
+    } catch (err: unknown) {
+      const text = errMsg(err);
+      // 按钮/热键竞态: 另一条路径已经放行或任务刚成功, 后端会拒绝这次迟到的
+      // 继续请求。这不是输入失败, 不能把已成功/已取消的任务覆盖成红色错误;
+      // 保持轮询, 让下一拍读到真实终态。后端按钮路径已改为幂等 nil, 这里同时
+      // 兜住旧后端/直接 IPC 调用的同一文案。
+      if (text === '当前没有等待继续的多段输入') return;
+      stopPolling();
+      isRunning.value = false;
+      status.value = statusOf({
+        ...status.value,
+        phase: 'error',
+        message: text,
+        progress: -1,
+      });
+    }
+  }
+
   function cancel(): void {
     stopPolling();
     isRunning.value = false;
@@ -123,6 +204,8 @@ export function useTypingTask() {
         const s = await getTypingStatus();
         if (my !== chain) return;
         if (s.phase === 'success' || s.phase === 'error') status.value = s;
+        // 等待中取消时, 后端返回的 cancel 带着段号/已完成段数, 用它保留多段进度
+        else if (s.phase === 'cancel' && s.segmentCount > 0) status.value = s;
       } catch {
         // 绑定不可用(如用普通浏览器打开 dev server)时保持本地的"已取消"
       }
@@ -159,7 +242,7 @@ export function useTypingTask() {
     try {
       const s = await getTypingStatus();
       status.value = s;
-      if (s.phase === 'countdown' || s.phase === 'typing') {
+      if (s.phase === 'countdown' || s.phase === 'typing' || s.phase === 'waiting') {
         isRunning.value = true;
         startPolling();
       }
@@ -169,5 +252,5 @@ export function useTypingTask() {
   }
   void syncFromBackend();
 
-  return { status, isRunning, start, cancel };
+  return { status, isRunning, start, startQueue, continueQueue, cancel };
 }

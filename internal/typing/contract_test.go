@@ -2,6 +2,7 @@ package typing
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -41,6 +42,11 @@ func TestFrozenMessages(t *testing.T) {
 		{"秒数越界", msgDelayOutOfRange, "倒计时秒数需在 1~9 秒之间"},
 		{"剪贴板未恢复", msgClipboardNotRestored, "输入完成，但剪贴板未恢复，原内容可能已丢失"},
 		{"未切换到目标窗口", msgFocusStayedOnSelf, "未切换到目标窗口：倒计时结束时焦点仍在 Type，请重新启动后聚焦目标窗口"},
+		{"没有可用的前台窗口", msgNoForegroundTarget, "未找到可输入的目标窗口：倒计时结束时没有可用的前台窗口，请重新启动后聚焦目标窗口"},
+		{"多段: 空段", fmt.Sprintf(msgQueueEmptySegmentFormat, 2), "第 2 段无内容可输入"},
+		{"多段: 等待继续", fmt.Sprintf(msgQueueWaitingFormat, 1), "第 1 段输入完成，请点击下一个输入框后按 Ctrl+Alt+Enter 继续"},
+		{"多段: 焦点仍在自身", msgQueueFocusSelf, "焦点仍在 Type：请先点击下一个输入框，再按 Ctrl+Alt+Enter 继续"},
+		{"多段: 未在等待", msgQueueNotWaiting, "当前没有等待继续的多段输入"},
 
 		// 启动阶段的拒绝
 		{"重入拒绝", msgAlreadyRunning, "已有输入任务在运行中，请先取消或等待完成"},
@@ -65,9 +71,9 @@ func TestFrozenMessages(t *testing.T) {
 // 字母是编译期发现不了的: Go 侧照样编译, vue-tsc 照样通过, 只有界面上的
 // 倒计时变成 NaN。键集合与 phase 取值都在这里逐字钉住
 
-// 五个 JSON 键名, 一个不多一个不少。少了前端读到 undefined, 多了说明
+// 八个 JSON 键名, 一个不多一个不少。少了前端读到 undefined, 多了说明
 // 后端加了字段而前端镜像没跟上
-var typedStatusKeys = []string{"phase", "message", "progress", "secondsLeft", "targetWindow"}
+var typedStatusKeys = []string{"phase", "message", "progress", "secondsLeft", "targetWindow", "segmentIndex", "segmentCount", "segmentsDone"}
 
 func TestTypingStatusJSONContract(t *testing.T) {
 	st := TypingStatus{
@@ -107,9 +113,14 @@ func TestTypingStatusJSONContract(t *testing.T) {
 	if _, ok := decoded["phase"].(string); !ok {
 		t.Errorf("phase 应是字符串: %s", raw)
 	}
+	for _, k := range []string{"segmentIndex", "segmentCount", "segmentsDone"} {
+		if _, ok := decoded[k].(float64); !ok {
+			t.Errorf("%s 应是数字: %s", k, raw)
+		}
+	}
 }
 
-// 六个 phase 取值逐个钉住: 前端用它们判断是否终止(只有 success/error/cancel
+// 七个 phase 取值逐个钉住: 前端用它们判断是否终止(只有 success/error/cancel
 // 才停止轮询), 值一旦改了, 界面会一直转下去
 func TestPhaseValuesFrozen(t *testing.T) {
 	phases := []struct {
@@ -119,6 +130,7 @@ func TestPhaseValuesFrozen(t *testing.T) {
 		{PhaseIdle, "idle"},
 		{PhaseCountdown, "countdown"},
 		{PhaseTyping, "typing"},
+		{PhaseWaiting, "waiting"},
 		{PhaseSuccess, "success"},
 		{PhaseError, "error"},
 		{PhaseCancel, "cancel"},
@@ -143,7 +155,7 @@ func TestInitialStatusIsIdleZeroValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("序列化初始状态失败: %v", err)
 	}
-	want := `{"phase":"idle","message":"","progress":-1,"secondsLeft":0,"targetWindow":""}`
+	want := `{"phase":"idle","message":"","progress":-1,"secondsLeft":0,"targetWindow":"","segmentIndex":0,"segmentCount":0,"segmentsDone":0}`
 	if string(raw) != want {
 		t.Errorf("初始状态 JSON 已漂移:\n  实际: %s\n  期望: %s", raw, want)
 	}
