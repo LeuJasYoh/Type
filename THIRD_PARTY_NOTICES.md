@@ -6,7 +6,7 @@
 
 | 组件 | 用途与分发范围 | 许可 |
 |---|---|---|
-| [github.com/egoist/mygo](https://github.com/egoist/mygo) v0.7.4 | 桌面应用框架：Win32 窗口、WebView2 宿主、前后端 IPC 绑定、单实例锁与 DPI 内容自适应（直接引用上游模块，随 `Type.exe` 分发） | MIT |
+| [github.com/egoist/mygo](https://github.com/egoist/mygo) v0.11.1 | 桌面应用框架：Win32 窗口、WebView2 宿主、前后端 IPC 绑定、单实例锁与 DPI 内容自适应（直接引用上游模块，随 `Type.exe` 分发） | MIT |
 | [github.com/ebitengine/purego](https://github.com/ebitengine/purego) | 纯 Go 调用系统动态库与 WebView2 COM 接口，无需 cgo（随 `Type.exe` 分发） | Apache-2.0 |
 | [golang.org/x/text](https://pkg.go.dev/golang.org/x/text)、[golang.org/x/net](https://pkg.go.dev/golang.org/x/net)、[golang.org/x/image](https://pkg.go.dev/golang.org/x/image) | `x/text` 与 `x/net` 为 `mygo` 间接依赖；`x/image` 仅用于 `tools/mkres` 构建期图标处理（不进入 `Type.exe`） | BSD 3-Clause |
 | [Vue 3](https://github.com/vuejs/core)（含 `@vue/*` 运行时包） | 前端界面框架，由 Vite 打包进内嵌单文件 HTML（随 `Type.exe` 分发） | MIT |

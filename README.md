@@ -218,7 +218,7 @@ Type/
 ├── .github/
 │   ├── dependabot.yml       ← Go / npm / GitHub Actions 依赖周更配置
 │   └── workflows/           ← verify.yml（共用校验）、ci.yml 与 release.yml
-├── go.mod / go.sum          ← Go 模块定义（直接引用上游 mygo v0.7.4）
+├── go.mod / go.sum          ← Go 模块定义（直接引用上游 mygo v0.11.1）
 ├── .node-version            ← 前端构建锁定的 Node 主版本
 ├── .gitattributes           ← 行尾规则与 GitHub 语言统计范围
 └── .gitignore               ← 忽略构建产物与本地缓存
