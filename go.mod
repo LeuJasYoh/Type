@@ -3,7 +3,7 @@ module github.com/LeuJasYoh/type
 go 1.27.5
 
 require (
-	github.com/egoist/mygo v0.7.4
+	github.com/egoist/mygo v0.11.1
 	github.com/tc-hib/winres v0.3.1
 )
 
