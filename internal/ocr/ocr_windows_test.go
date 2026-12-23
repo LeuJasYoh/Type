@@ -200,9 +200,30 @@ func TestRealLanguages(t *testing.T) {
 
 func TestRealRecognizeSample(t *testing.T) {
 	t.Parallel()
-	img := readTestdata(t, "sample_zh_en.png")
 	svc := New()
 	svc.tempDir = t.TempDir()
+
+	// 本用例校验简体中文引擎对中英混排样例的识别质量，前提是本机装有简中 OCR 语言包。
+	// GitHub 托管 runner 通常只有 en-US，此时 Recognize 会按设计降级并给出 Warning；
+	// 降级行为由 buildResult 的纯单测覆盖，这里跳过而不是把缺少语言包当成识别失败。
+	langs, err := svc.Languages()
+	if err != nil {
+		if isOCRUnavailable(err) {
+			t.Skipf("Windows OCR unavailable: %v", err)
+		}
+		t.Fatalf("Languages() error: %v", err)
+	}
+	zhTag := ""
+	for _, tag := range langs {
+		if isSimplifiedChinese(tag) {
+			zhTag = tag
+			break
+		}
+	}
+	if zhTag == "" {
+		t.Skipf("requires a simplified Chinese OCR language pack, installed: %v", langs)
+	}
+	img := readTestdata(t, "sample_zh_en.png")
 
 	start := time.Now()
 	res, err := svc.Recognize(img)
@@ -220,9 +241,16 @@ func TestRealRecognizeSample(t *testing.T) {
 	if !isSimplifiedChinese(res.Language) {
 		t.Fatalf("expected simplified Chinese engine on this fixture, got %q (warning=%q)", res.Language, res.Warning)
 	}
-	lines := strings.Split(res.Text, "\n")
+	// 段落空行由词框间距推断，不同 Windows 版本的行框高度略有差异；这里只数实际文本行，
+	// 分段本身由 TestBuildResultRealParagraphFixture 的固定词框数据校验。
+	lines := make([]string, 0, 3)
+	for _, line := range strings.Split(res.Text, "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
 	if len(lines) != 3 {
-		t.Fatalf("expected 3 recognized lines, got %d: %q", len(lines), res.Text)
+		t.Fatalf("expected 3 recognized text lines, got %d: %q", len(lines), res.Text)
 	}
 	for _, want := range []string{"你好", "世界", "中文", "测试", "Type", "OCR", "simple", "offline", "第二行中文", "截图", "自动识别", "中英文", "混排"} {
 		if !strings.Contains(res.Text, want) {
@@ -246,14 +274,7 @@ func TestRealRecognizeSample(t *testing.T) {
 	assertDirEmpty(t, svc.tempDir)
 
 	// 明确传入识别引擎的语言标签时应得到同样的文本。
-	langs, err := svc.Languages()
-	if err != nil {
-		t.Fatalf("Languages() error: %v", err)
-	}
-	if len(langs) == 0 || !isSimplifiedChinese(langs[0]) {
-		t.Skipf("simplified Chinese language not available, got %v", langs)
-	}
-	tag := langs[0]
+	tag := zhTag
 	start = time.Now()
 	explicit, err := svc.RecognizeWithLanguage(img, tag)
 	explicitElapsed := time.Since(start)
