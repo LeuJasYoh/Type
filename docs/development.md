@@ -34,7 +34,7 @@ Go 代码按单向依赖分为四包三层（装配层 → 业务层 + 平台层
 | 事实 | 唯一定义处 | 同步与校验机制 |
 |---|---|---|
 | 产品版本号 | `cmd/type/main.go` 的 `var version` | 提取正则仅在 `scripts/version.ps1` 的 `Get-TypeVersion` 实现一处（`repo-check` 禁止第二份正则）；`scripts/build.ps1` 自动改写 `frontend/package.json` 与 `package-lock.json` 两处根版本，`verify.yml` 校验同步 |
-| Node.js 主版本 | `.node-version`（当前为 `24`） | `verify.yml`、`ci.yml` 与 `scripts/build.ps1` 共同读取；`build.ps1` 在改写任何文件前先校验本机 Node 主版本一致 |
+| Node.js 主版本 | `.node-version`（当前为 `26`） | `verify.yml`、`ci.yml` 与 `scripts/build.ps1` 共同读取；`build.ps1` 在改写任何文件前先校验本机 Node 主版本一致。主版本不锁死在旧 LTS：需要跟进新主版本时同步更新 `.node-version`、README 与脚本注释，再用新版本重跑 `build.ps1` 提交重新生成的内嵌产物 |
 | 内嵌前端单文件 | `frontend/src` → `internal/web/dist/index.html` | `verify.yml` 重新执行前端构建并用 `git hash-object --path=...`（自动归一 CRLF/LF）比对入库产物，漂移即红 |
 | 发布构建参数 | `go build -trimpath -ldflags="-H windowsgui -s -w"` | `repo-check` 扫描 `scripts/build.ps1`、`ci.yml`、`release.yml` 真实代码行，强制一致且均带 `-trimpath` |
 | PowerShell 脚本编码 | `scripts/build.ps1`、`scripts/version.ps1` 首三字节 UTF-8 BOM | Windows PowerShell 5.1 对无 BOM 脚本按系统 ANSI 解码会导致中文注释吞换行；`repo-check` 与 `verify.yml` 双重校验 `EF BB BF` |
