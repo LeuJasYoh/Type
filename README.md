@@ -82,7 +82,7 @@
 
 - Windows 10 / 11（64 位）
 - Go `1.27.5+`（窗口框架 `mygo` 为纯 Go 实现，编译发布无需 C 工具链；跑 `go test -race` 需 MinGW `gcc`）
-- Node.js `24`（与 `.node-version` 保持一致，避免前端单文件构建字节漂移）
+- Node.js `26`（与 `.node-version` 保持一致，避免前端单文件构建字节漂移；Node 主版本可以随官方 LTS 定期升级，升级后需重跑构建并提交内嵌产物）
 
 ### 常用构建与校验命令
 
