@@ -30,6 +30,9 @@ function makeStatus(phase: TypingPhase, over: Partial<TypingStatus> = {}): Typin
     progress: -1,
     secondsLeft: 0,
     targetWindow: '',
+    segmentIndex: 0,
+    segmentCount: 0,
+    segmentsDone: 0,
     ...over,
   };
 }
@@ -45,6 +48,11 @@ let now = 0;
 let seq = 0;
 let calls = 0;
 let starts = 0;
+let queueStarts = 0;
+let queueArgs: unknown[] | null = null;
+let queueError: string | null = null;
+let continues = 0;
+let continueError: string | null = null;
 let startBlocked = false; // 置位后 startTyping 挂起, 由用例手动放行(模拟"等待后端返回")
 let startError: string | null = null; // 非空时后端拒绝启动, 以字符串 reject(兼容历史绑定的字符串形态)
 let pendingStart: ((v: string) => void) | null = null;
@@ -97,6 +105,11 @@ beforeEach(() => {
   seq = 0;
   calls = 0;
   starts = 0;
+  queueStarts = 0;
+  queueArgs = null;
+  queueError = null;
+  continues = 0;
+  continueError = null;
   startBlocked = false;
   startError = null;
   pendingStart = null;
@@ -129,6 +142,22 @@ beforeEach(() => {
         });
       }
       return Promise.resolve('started');
+    },
+    startQueueTyping: (
+      segments: string[],
+      delay: number,
+      forceRaw: boolean,
+      textDirect: boolean,
+    ): Promise<string> => {
+      queueStarts += 1;
+      queueArgs = [segments, delay, forceRaw, textDirect];
+      if (queueError) return Promise.reject(queueError);
+      return Promise.resolve('started');
+    },
+    continueTyping: (): Promise<string> => {
+      continues += 1;
+      if (continueError) return Promise.reject(continueError);
+      return Promise.resolve('resumed');
     },
     cancelTyping: (): Promise<string> => Promise.resolve('cancelled'),
     getTypingStatus: (): Promise<TypingStatus> => {
@@ -424,4 +453,211 @@ test('⑯ errMsg 认得后端的两种 reject 形态', () => {
   );
   assert.equal(errMsg(new Error('boom')), 'boom');
   assert.equal(errMsg(undefined), '操作失败');
+});
+
+test('⑰ 多段启动: 空段在前端被拦下并指出段号, 不发 IPC', async () => {
+  reply = makeStatus('idle');
+  const t = useTypingTask();
+  await settle();
+
+  await t.startQueue(['第一段', '', '第三段'], 5, false, false);
+
+  assert.equal(t.status.value.phase, 'error');
+  assert.equal(t.status.value.message, '第 2 段无内容可输入');
+  assert.equal(t.isRunning.value, false);
+  assert.equal(queueStarts, 0, '空段不该发起 startQueueTyping');
+});
+
+test('⑱ 多段启动: 空列表被拦下; 纯空格段是合法内容', async () => {
+  reply = makeStatus('idle');
+  const t = useTypingTask();
+  await settle();
+
+  await t.startQueue([], 5, false, false);
+  assert.equal(t.status.value.message, '请输入要模拟键入的文本');
+  assert.equal(queueStarts, 0);
+
+  reply = makeStatus('countdown', {
+    secondsLeft: 5,
+    segmentCount: 1,
+    segmentIndex: 0,
+    segmentsDone: 0,
+  });
+  await t.startQueue([' \n '], 5, true, false);
+  assert.equal(queueStarts, 1, '纯空格段应当照常发起 startQueueTyping');
+  assert.deepEqual(queueArgs, [[' \n '], 5, true, false]);
+  assert.equal(t.status.value.segmentCount, 1);
+  assert.equal(t.isRunning.value, true);
+});
+
+test('⑲ 多段启动后立刻带段信息倒计时, 等待继续期间保持轮询', async () => {
+  reply = makeStatus('idle');
+  const t = useTypingTask();
+  await settle();
+
+  reply = makeStatus('typing', {
+    message: '正在逐字符输入 1 / 3 ...',
+    progress: 40,
+    segmentIndex: 1,
+    segmentCount: 3,
+    segmentsDone: 0,
+  });
+  await t.startQueue(['甲', '乙', '丙'], 4, false, true);
+  assert.equal(t.status.value.phase, 'countdown');
+  assert.equal(t.status.value.secondsLeft, 4);
+  assert.equal(t.status.value.segmentIndex, 0);
+  assert.equal(t.status.value.segmentCount, 3);
+  assert.equal(t.status.value.segmentsDone, 0);
+  assert.equal(t.isRunning.value, true);
+  assert.deepEqual(queueArgs, [['甲', '乙', '丙'], 4, false, true]);
+
+  await advance(10);
+  assert.equal(t.status.value.phase, 'typing');
+  assert.equal(t.status.value.segmentIndex, 1);
+
+  reply = makeStatus('waiting', {
+    message: '第 1 段输入完成，请点击下一个输入框后按 Ctrl+Alt+Enter 继续',
+    segmentIndex: 2,
+    segmentCount: 3,
+    segmentsDone: 1,
+  });
+  await advance(200);
+  assert.equal(t.status.value.phase, 'waiting');
+  assert.equal(t.status.value.segmentsDone, 1);
+  assert.equal(t.isRunning.value, true, '等待继续不是终止态');
+
+  const seen = calls;
+  await advance(500);
+  assert.ok(calls > seen, '等待继续期间仍在轮询, 否则快捷键继续后界面不会更新');
+});
+
+test('⑳ 继续下一段: 不乐观改状态, 后端进入下一段后由轮询呈现', async () => {
+  reply = makeStatus('idle');
+  const t = useTypingTask();
+  await settle();
+
+  const waiting = makeStatus('waiting', {
+    message: '第 1 段输入完成，请点击下一个输入框后按 Ctrl+Alt+Enter 继续',
+    segmentIndex: 2,
+    segmentCount: 3,
+    segmentsDone: 1,
+  });
+  reply = waiting;
+  await t.startQueue(['甲', '乙', '丙'], 4, false, false);
+  await advance(10);
+  assert.equal(t.status.value.phase, 'waiting');
+
+  reply = makeStatus('typing', {
+    message: '正在逐字符输入 2 / 3 ...',
+    progress: 10,
+    segmentIndex: 2,
+    segmentCount: 3,
+    segmentsDone: 1,
+  });
+  await t.continueQueue();
+  assert.equal(continues, 1);
+  assert.equal(t.status.value.phase, 'waiting', '不等后端结果就改成输入中会造成状态回跳');
+
+  await advance(200);
+  assert.equal(t.status.value.phase, 'typing');
+  assert.equal(t.status.value.segmentIndex, 2);
+
+  reply = makeStatus('success', {
+    message: '输入完成',
+    progress: 100,
+    segmentIndex: 3,
+    segmentCount: 3,
+    segmentsDone: 3,
+  });
+  await advance(300);
+  assert.equal(t.status.value.phase, 'success');
+  assert.equal(t.status.value.segmentsDone, 3);
+  assert.equal(t.isRunning.value, false);
+});
+
+test('㉑ 未运行时继续请求不发 IPC; 迟到继续的良性竞态不覆盖状态, 真错误才停表', async () => {
+  reply = makeStatus('idle');
+  const t = useTypingTask();
+  await settle();
+
+  await t.continueQueue();
+  assert.equal(continues, 0, '空闲时不该发 continueTyping');
+
+  reply = makeStatus('waiting', {
+    message: '等待继续',
+    segmentIndex: 2,
+    segmentCount: 2,
+    segmentsDone: 1,
+  });
+  await t.startQueue(['甲', '乙'], 3, false, false);
+  await advance(10);
+  assert.equal(t.isRunning.value, true);
+
+  // 按钮/热键竞态: 另一条路径已放行, 这条迟到的继续请求被后端拒绝。任务
+  // 并没有失败, 仍应保持 waiting + 轮询。
+  continueError = '当前没有等待继续的多段输入';
+  await t.continueQueue();
+  assert.equal(continues, 1);
+  assert.equal(t.isRunning.value, true);
+  assert.equal(t.status.value.phase, 'waiting');
+  const benignSeen = calls;
+  await advance(150);
+  assert.ok(calls > benignSeen, '继续竞态后仍应继续轮询真实终态');
+
+  // 真正的 IPC/绑定错误仍要停表并显示原因。
+  continueError = 'IPC 连接已断开';
+  await t.continueQueue();
+  assert.equal(t.status.value.phase, 'error');
+  assert.equal(t.status.value.message, continueError);
+  assert.equal(t.isRunning.value, false);
+  assert.equal(t.status.value.segmentCount, 2, '出错后仍保留段进度, 方便定位卡在哪一段');
+
+  const seen = calls;
+  await advance(500);
+  assert.equal(calls, seen, '继续真正失败后应停止轮询');
+});
+
+test('㉒ 启动时后端已是 waiting: 恢复运行态并继续轮询', async () => {
+  reply = makeStatus('waiting', {
+    message: '等待继续',
+    segmentIndex: 2,
+    segmentCount: 2,
+    segmentsDone: 1,
+  });
+  const t = useTypingTask();
+  await settle();
+
+  assert.equal(t.status.value.phase, 'waiting');
+  assert.equal(t.isRunning.value, true);
+  const seen = calls;
+  await advance(300);
+  assert.ok(calls > seen, 'waiting 状态下恢复页面后没有继续轮询');
+});
+
+test('㉓ 等待继续时取消: 回读后端 cancel 状态并保留段进度', async () => {
+  reply = makeStatus('idle');
+  const t = useTypingTask();
+  await settle();
+
+  reply = makeStatus('waiting', {
+    message: '等待继续',
+    segmentIndex: 2,
+    segmentCount: 3,
+    segmentsDone: 1,
+  });
+  await t.startQueue(['甲', '乙', '丙'], 3, false, false);
+  await advance(10);
+
+  reply = makeStatus('cancel', {
+    message: '已取消',
+    segmentIndex: 2,
+    segmentCount: 3,
+    segmentsDone: 1,
+  });
+  t.cancel();
+  await settle();
+  assert.equal(t.status.value.phase, 'cancel');
+  assert.equal(t.status.value.segmentCount, 3);
+  assert.equal(t.status.value.segmentsDone, 1);
+  assert.equal(t.isRunning.value, false);
 });

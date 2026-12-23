@@ -83,6 +83,7 @@ const (
 	PhaseIdle      TypingPhase = "idle"
 	PhaseCountdown TypingPhase = "countdown"
 	PhaseTyping    TypingPhase = "typing"
+	PhaseWaiting   TypingPhase = "waiting"
 	PhaseSuccess   TypingPhase = "success"
 	PhaseError     TypingPhase = "error"
 	PhaseCancel    TypingPhase = "cancel"
@@ -94,7 +95,14 @@ type TypingStatus struct {
 	Progress     int         `json:"progress"`     // 0-100，-1 表示隐藏
 	SecondsLeft  int         `json:"secondsLeft"`  // 倒计时剩余
 	TargetWindow string      `json:"targetWindow"` // 前台窗口标题, 倒计时期间逐秒刷新; 执行后为锁定的实际注入目标
+	SegmentIndex int         `json:"segmentIndex"` // 多段任务当前(或刚完成)的段号, 1 起; 单段任务为 0
+	SegmentCount int         `json:"segmentCount"` // 多段任务总段数; 单段任务为 0
+	SegmentsDone int         `json:"segmentsDone"` // 已成功完成的段数
 }
+
+// ContinueHotkeyLabel 多段输入等待下一段时展示的全局快捷键。
+// 主程序用同一个组合注册热键; 修改时同步 main.go 与前端展示文案。
+const ContinueHotkeyLabel = "Ctrl+Alt+Enter"
 
 // ─── 用户可见文案(新增) ───────────────────────────────
 // 逐字冻结; 各条代表不同的落点事实, 不许合并 —— 字面量表在 contract_test.go,
@@ -147,9 +155,20 @@ const (
 	msgPreviousTaskStuck = "启动失败：上一任务未能及时退出"
 	// 焦点仍在 Type 自身: 与"漂移"不同, 这是一开始就没切过去
 	msgFocusStayedOnSelf = "未切换到目标窗口：倒计时结束时焦点仍在 Type，请重新启动后聚焦目标窗口"
+	// 倒计时结束时系统没有可用的前台窗口(GetForegroundWindow 返回 0): 不能把
+	// 盲打发出去后还报"输入完成"; 与焦点在 Type 自身分开说, 事实不同
+	msgNoForegroundTarget = "未找到可输入的目标窗口：倒计时结束时没有可用的前台窗口，请重新启动后聚焦目标窗口"
 	// msgDelayOutOfRange 倒计时秒数不在 1~9 区间内: 与"无内容可输入"一样在
 	// Start 里当场拒绝, 不写倒计时、不占任务槽
 	msgDelayOutOfRange = "倒计时秒数需在 1~9 秒之间"
+	// msgQueueEmptySegmentFormat 多段任务中某一段剔除 \r 后为空
+	msgQueueEmptySegmentFormat = "第 %d 段无内容可输入"
+	// msgQueueWaitingFormat 一段输入完成, 等待用户聚焦下一个输入框并按下继续快捷键
+	msgQueueWaitingFormat = "第 %d 段输入完成，请点击下一个输入框后按 " + ContinueHotkeyLabel + " 继续"
+	// msgQueueFocusSelf 收到继续指令时焦点仍在 Type 自身, 保持等待并提示先切换
+	msgQueueFocusSelf = "焦点仍在 Type：请先点击下一个输入框，再按 " + ContinueHotkeyLabel + " 继续"
+	// msgQueueNotWaiting 当前没有处于等待下一段状态的多段任务
+	msgQueueNotWaiting = "当前没有等待继续的多段输入"
 )
 
 func countdownMessage(sec int) string { return fmt.Sprintf(msgCountdownFormat, sec) }
@@ -212,7 +231,31 @@ const (
 
 // taskSlot 一次任务的收尾信号: 它的 done 关闭即表示该任务已停手 ——
 // 必须用它而不是运行标志等上一任务, 见 docs/invariants.md「任务槽与并发启动」
-type taskSlot struct{ done chan struct{} }
+// stop 用于唤醒正在等待"继续下一段"的多段任务; continueCh 最多缓存一次继续指令,
+// waiting/continuePending/waitGen 由 TypingService.mu 保护, 防止重复快捷键或连点
+// 按钮跨段泄漏。continueCh 的值是按钮期望激活的目标窗口(热键路径投递 0, 表示
+// 接受重新采样到的任意非自身前台窗口); 按钮路径必须核对目标, 不能把下一段送进
+// 150ms 等待期间抢占前台的第三个窗口。
+type taskSlot struct {
+	done            chan struct{}
+	stop            chan struct{}
+	continueCh      chan TargetID
+	stopOnce        sync.Once
+	waiting         bool
+	continuePending bool
+	// waitGen 每次进入等待态(含焦点仍在 Type 时重新等待)递增。按钮点击在
+	// 激活目标并等待的 150ms 里可能跨过一整段, 只有代次仍相同才允许放行。
+	waitGen uint64
+	// targetID 等待态下最近一次锁定的目标窗口句柄。界面按钮会先把焦点带到
+	// Type 自身, 按钮路径据此把焦点还给目标窗口, 再放行下一段。
+	targetID TargetID
+}
+
+func (t *taskSlot) signalStop() {
+	if t != nil {
+		t.stopOnce.Do(func() { close(t.stop) })
+	}
+}
 
 // TypingService 持有输入任务生命周期的全部可变状态
 // (取消/运行互斥/任务代数/状态播报), 通过接口使用平台能力
@@ -285,6 +328,26 @@ func (s *TypingService) Start(text string, delay int, forceSendInput bool, textD
 	if strings.ReplaceAll(text, "\r", "") == "" {
 		return "", fmt.Errorf(msgNothingToType)
 	}
+	return s.start(text, nil, delay, forceSendInput, textDirect)
+}
+
+// StartQueue 启动多段输入任务: 每段文本依次注入, 每段成功后暂停等待 ContinueQueue。
+// 段内容为空或 delay 越界当场拒绝, 不占任务槽。单段 Start 的行为保持不变。
+func (s *TypingService) StartQueue(segments []string, delay int, forceSendInput bool, textDirect bool) (string, error) {
+	if len(segments) == 0 {
+		return "", fmt.Errorf(msgNothingToType)
+	}
+	for i, seg := range segments {
+		if strings.ReplaceAll(seg, "\r", "") == "" {
+			return "", fmt.Errorf(msgQueueEmptySegmentFormat, i+1)
+		}
+	}
+	copied := append([]string(nil), segments...)
+	return s.start("", copied, delay, forceSendInput, textDirect)
+}
+
+// start 是 Start / StartQueue 的共同实现。segments 非空即多段任务。
+func (s *TypingService) start(text string, segments []string, delay int, forceSendInput bool, textDirect bool) (string, error) {
 
 	// 秒数的取值区间也在这里守住: 前端滑块限制在同一个区间, 但界面能改、能被绕过,
 	// 而放行一个区间外的秒数会让界面上的倒计时与滑块显示的不是同一个数(0 秒等于
@@ -318,15 +381,21 @@ func (s *TypingService) Start(text string, delay int, forceSendInput bool, textD
 	cancelHonored := !preCancel && s.cancelFlag.Load()
 
 	gen := s.taskGen.Add(1)
+	segmentIndex, segmentCount := 0, 0
+	if len(segments) > 0 {
+		segmentIndex, segmentCount = 1, len(segments)
+	}
 	s.typingStatus.Store(&TypingStatus{
 		Phase:        PhaseCountdown,
 		Message:      countdownMessage(delay),
 		SecondsLeft:  delay,
 		Progress:     -1,
 		TargetWindow: baseline.Title,
+		SegmentIndex: segmentIndex,
+		SegmentCount: segmentCount,
 	})
 	// 本任务的收尾信号: 挂到 prevTask 上, 下一个任务据此等本任务停手
-	slot := &taskSlot{done: make(chan struct{})}
+	slot := &taskSlot{done: make(chan struct{}), stop: make(chan struct{}), continueCh: make(chan TargetID, 1)}
 	s.prevTask = slot
 	// 运行现场一次填好交给任务; outcome.clipboardKept 显式写 true —— 它的零值
 	// 含义是"剪贴板没保住", 当前漏写不可观测(读它的分支还要求 touchedClipboard),
@@ -335,6 +404,9 @@ func (s *TypingService) Start(text string, delay int, forceSendInput bool, textD
 		gen:            gen,
 		cancelHonored:  cancelHonored,
 		text:           text,
+		segments:       segments,
+		segmentIndex:   segmentIndex,
+		segmentCount:   segmentCount,
 		delay:          delay,
 		forceSendInput: forceSendInput,
 		textDirect:     textDirect,
@@ -344,6 +416,81 @@ func (s *TypingService) Start(text string, delay int, forceSendInput bool, textD
 		outcome:        runOutcome{clipboardKept: true},
 	})
 	return "started", nil
+}
+
+// ContinueQueue 放行多段任务当前等待的下一段。只有任务处于 waiting 时才有效;
+// 一次等待最多接受一次指令, 避免连按快捷键把后续段自动放行。热键回调可忽略返回的错误。
+func (s *TypingService) ContinueQueue() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slot := s.prevTask
+	if slot == nil || !slot.waiting {
+		return "", fmt.Errorf(msgQueueNotWaiting)
+	}
+	if slot.continuePending {
+		return "queued", nil
+	}
+	slot.continuePending = true
+	select {
+	case slot.continueCh <- 0:
+	default:
+	}
+	return "queued", nil
+}
+
+// ContinueQueueFromButton 供界面「继续下一段」按钮调用。点击按钮会让 Type
+// 自身成为前台窗口; 直接放行会被 waitForContinue 的焦点守卫拦下。这里先
+// 在锁内认领本次等待并记下代次, 再激活等待前锁定的目标窗口(窗口内原输入框
+// 随之恢复焦点), 最后仅当仍是同一次等待才投递指令。认领发生在激活之前, 所以
+// 双击/连点/热键并发时的后来者不会再激活窗口或放行下一段; 已经离开等待态
+// (完成、取消或已进入下一段)的迟到点击是无害空操作, 不返回错误。
+func (s *TypingService) ContinueQueueFromButton(activate func(TargetID) bool) (string, error) {
+	s.mu.Lock()
+	slot := s.prevTask
+	if slot == nil || !slot.waiting {
+		s.mu.Unlock()
+		return "ignored", nil
+	}
+	// Cancel 会立刻播报已取消并置取消标志, 但后台任务可能还在排空; 此时残留的
+	// 继续按钮绝不能把目标窗口重新拉到前台, 更不能放行下一段。
+	if s.cancelFlag.Load() || s.Status().Phase == PhaseCancel {
+		s.mu.Unlock()
+		return "ignored", nil
+	}
+	if slot.continuePending {
+		s.mu.Unlock()
+		return "queued", nil
+	}
+	slot.continuePending = true
+	target, token := slot.targetID, slot.waitGen
+	s.mu.Unlock()
+
+	// 认领到真正激活之间仍有极短窗口; Cancel 可以在上面解锁后立刻发生。
+	// 一旦已取消就绝不把目标窗口抢回前台, 也不投递这一下点击。
+	if s.cancelFlag.Load() {
+		s.mu.Lock()
+		if s.prevTask == slot && slot.waitGen == token && slot.continuePending {
+			slot.continuePending = false
+		}
+		s.mu.Unlock()
+		return "ignored", nil
+	}
+	if target != 0 && activate != nil && activate(target) {
+		s.sleep(150 * time.Millisecond)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// 激活的 150ms 里任务可能已取消、结束或进入下一次等待; 认领失效就安静退出,
+	// 绝不能把这一下点击算到下一段头上(第三段会被自动放行)。
+	if s.cancelFlag.Load() || s.prevTask != slot || !slot.waiting || slot.waitGen != token || !slot.continuePending {
+		return "ignored", nil
+	}
+	select {
+	case slot.continueCh <- target:
+	default:
+	}
+	return "queued", nil
 }
 
 // waitPreviousTask 等上一任务停手, 返回是否等到: 等的是它自己的收尾信号而不是
@@ -375,11 +522,18 @@ func (s *TypingService) Cancel() (string, error) {
 	if phase := s.Status().Phase; phase == PhaseSuccess || phase == PhaseError {
 		return "cancelled", nil
 	}
+	if s.prevTask != nil {
+		// 取消即撤销当前等待: 不再接受继续按钮/热键认领。只靠按钮侧看取消标志
+		// 会留下"认领后到激活前"的竞态; 这里清掉等待状态并递增代次, 让任何
+		// 已认领但尚未投递的点击在最终复查时失效, 也保证取消后的点击不激活窗口。
+		s.prevTask.waiting = false
+		s.prevTask.continuePending = false
+		s.prevTask.waitGen++
+		s.prevTask.signalStop()
+	}
 	// 递增代数让在途任务的后续写入作废, 并立刻播报"已取消"(不等它退出)
 	s.taskGen.Add(1)
-	s.typingStatus.Store(&TypingStatus{
-		Phase: PhaseCancel, Message: msgCancelled, Progress: -1,
-	})
+	s.typingStatus.Store(cancelledStatus(s.Status()))
 	return "cancelled", nil
 }
 
@@ -391,9 +545,10 @@ func (s *TypingService) Shutdown(timeout time.Duration) {
 	prev := s.prevTask
 	if phase := s.Status().Phase; phase != PhaseSuccess && phase != PhaseError {
 		s.taskGen.Add(1)
-		s.typingStatus.Store(&TypingStatus{
-			Phase: PhaseCancel, Message: msgCancelled, Progress: -1,
-		})
+		s.typingStatus.Store(cancelledStatus(s.Status()))
+	}
+	if prev != nil {
+		prev.signalStop()
 	}
 	s.mu.Unlock()
 
@@ -404,6 +559,17 @@ func (s *TypingService) Shutdown(timeout time.Duration) {
 	case <-prev.done:
 	case <-time.After(timeout):
 	}
+}
+
+// cancelledStatus 取消态保留多段任务的段号, 单段任务仍保持全零的段字段。
+func cancelledStatus(cur TypingStatus) *TypingStatus {
+	st := &TypingStatus{Phase: PhaseCancel, Message: msgCancelled, Progress: -1}
+	if cur.SegmentCount > 0 {
+		st.SegmentIndex = cur.SegmentIndex
+		st.SegmentCount = cur.SegmentCount
+		st.SegmentsDone = cur.SegmentsDone
+	}
+	return st
 }
 
 // sendEscaped 先注入 Esc 关闭补全弹窗, 稍候再注入 key: 弹窗开着则被关掉、

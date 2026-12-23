@@ -6,7 +6,10 @@
 
 package typing
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // ─── 运行现场 ─────────────────────────────────────────
 
@@ -16,6 +19,7 @@ type taskRun struct {
 	gen            uint64
 	cancelHonored  bool // 出生之前那次取消已经把本次启动作废(见 runTypingTask)
 	text           string
+	segments       []string // 非空即多段任务; 每段开始前写入 text
 	delay          int
 	forceSendInput bool
 	textDirect     bool
@@ -24,9 +28,12 @@ type taskRun struct {
 	prev           *taskSlot        // 占领时仍在收尾的上一任务(没有则 nil)
 
 	// ── 执行中填写 ──
-	locked  ForegroundSample // 倒计时结束锁定的目标(标识与标题取自同一次采样)
-	target  string           // 终态展示用的目标标题
-	outcome runOutcome       // 两条注入路径各自填写的落点事实
+	locked       ForegroundSample // 倒计时结束锁定的目标(标识与标题取自同一次采样)
+	target       string           // 终态展示用的目标标题
+	outcome      runOutcome       // 两条注入路径各自填写的落点事实
+	segmentIndex int              // 多段: 当前段号(1 起); 单段: 0
+	segmentCount int              // 多段总段数; 单段: 0
+	segmentsDone int              // 已成功完成的段数
 }
 
 // runOutcome 一次注入的落点事实, 终态文案由它决定。
@@ -66,7 +73,7 @@ func (s *TypingService) runTypingTask(r *taskRun) {
 	// 上面清标志之后: 在那之前看到的标志还是上一轮留下的
 	if r.cancelHonored {
 		if r.gen == s.taskGen.Load() {
-			s.typingStatus.Store(&TypingStatus{Phase: PhaseCancel, Message: msgCancelled, Progress: -1})
+			s.storeRunStatus(r, &TypingStatus{Phase: PhaseCancel, Message: msgCancelled, Progress: -1})
 		}
 		return
 	}
@@ -77,10 +84,137 @@ func (s *TypingService) runTypingTask(r *taskRun) {
 	}
 	r.locked, r.target = locked, locked.Title
 
+	if len(r.segments) > 0 {
+		s.runQueue(r)
+		return
+	}
 	if s.runInjection(r) {
 		return // 取消已接管状态
 	}
 	s.reportOutcome(r)
+}
+
+// storeRunStatus 多段任务的状态写入统一补齐段号/段数/完成数; 单段任务不写段字段。
+// 已经显式给出段号的等待态(如焦点仍在 Type 的提示)不被覆盖。
+func (s *TypingService) storeRunStatus(r *taskRun, st *TypingStatus) {
+	if r.segmentCount > 0 && st.SegmentCount == 0 {
+		st.SegmentIndex = r.segmentIndex
+		st.SegmentCount = r.segmentCount
+		st.SegmentsDone = r.segmentsDone
+	}
+	s.storeStatus(r.gen, st)
+}
+
+// runQueue 执行多段任务: 倒计时和首段目标锁定沿用 runTypingTask, 每段成功后进入
+// waiting 并阻塞等待 ContinueQueue。首段失败、取消、焦点切走或剪贴板未恢复时
+// 立即终止, 不自动继续下一段。
+func (s *TypingService) runQueue(r *taskRun) {
+	for i := 0; i < len(r.segments); i++ {
+		r.segmentIndex = i + 1
+		r.text = r.segments[i]
+		r.outcome = runOutcome{clipboardKept: true}
+		if i > 0 {
+			if !s.waitForContinue(r) {
+				return // 已取消或应用关闭, Cancel/Shutdown 已写状态
+			}
+		}
+		if s.runInjection(r) {
+			return // 取消已接管状态
+		}
+		if s.cancelled(r) {
+			return
+		}
+		if r.outcome.success && r.outcome.delivered {
+			r.segmentsDone = i + 1
+		}
+		// 剪贴板未恢复属于已完成但需告警: 停在这里, 不把后续段送出去
+		if r.outcome.success && r.outcome.delivered && r.outcome.touchedClipboard && !r.outcome.clipboardKept {
+			s.reportOutcome(r)
+			return
+		}
+		if !r.outcome.success {
+			s.reportOutcome(r)
+			return
+		}
+		if i == len(r.segments)-1 {
+			s.reportOutcome(r)
+			return
+		}
+		s.enterWaiting(r, i+1)
+	}
+}
+
+// enterWaiting 播报等待态并允许 ContinueQueue 放行下一段。slot.waiting 在状态写入
+// 之前置位: 用户可能在界面轮询看到 waiting 之前就按了全局快捷键。
+func (s *TypingService) enterWaiting(r *taskRun, completed int) {
+	s.mu.Lock()
+	r.slot.waiting = true
+	r.slot.continuePending = false
+	r.slot.waitGen++
+	r.slot.targetID = r.locked.ID
+	s.mu.Unlock()
+	s.storeRunStatus(r, &TypingStatus{
+		Phase:        PhaseWaiting,
+		Message:      fmt.Sprintf(msgQueueWaitingFormat, completed),
+		Progress:     -1,
+		TargetWindow: r.target,
+		SegmentIndex: completed,
+		SegmentCount: r.segmentCount,
+		SegmentsDone: completed,
+	})
+}
+
+// waitForContinue 等待继续指令并重新采样前台窗口。焦点仍在 Type 自身时不终止任务,
+// 保持 waiting 并提示先点击下一个输入框, 然后继续等下一次快捷键。
+func (s *TypingService) waitForContinue(r *taskRun) bool {
+	for {
+		select {
+		case expectedTarget := <-r.slot.continueCh:
+			s.mu.Lock()
+			r.slot.waiting = false
+			r.slot.continuePending = false
+			s.mu.Unlock()
+			if s.cancelled(r) {
+				return false
+			}
+			sample := s.foreground.Sample()
+			// 按钮路径会先激活等待时锁定的目标窗口; 若 150ms 内又被别的窗口抢走,
+			// 宁可重新等待, 也不能把这一段送进非用户点击的目标。热键路径
+			// expectedTarget == 0, 仍按设计接受用户重新采样到的任意非自身窗口。
+			targetChanged := expectedTarget != 0 && sample.ID != expectedTarget
+			if sample.Self || sample.ID == 0 || targetChanged {
+				s.mu.Lock()
+				// 取消与"重新进入等待"可能同时发生; 在锁内复查, 已取消就直接收尾,
+				// 不再把已经发布为"已取消"的任务槽重新置成 waiting。
+				if s.cancelled(r) {
+					s.mu.Unlock()
+					return false
+				}
+				r.slot.waiting = true
+				r.slot.continuePending = false
+				r.slot.waitGen++
+				s.mu.Unlock()
+				message := msgQueueFocusSelf
+				if targetChanged {
+					message = fmt.Sprintf(msgQueueWaitingFormat, r.segmentsDone)
+				}
+				s.storeRunStatus(r, &TypingStatus{
+					Phase:        PhaseWaiting,
+					Message:      message,
+					Progress:     -1,
+					TargetWindow: r.target,
+					SegmentIndex: r.segmentsDone,
+					SegmentCount: r.segmentCount,
+					SegmentsDone: r.segmentsDone,
+				})
+				continue
+			}
+			r.locked, r.target = sample, sample.Title
+			return true
+		case <-r.slot.stop:
+			return false
+		}
+	}
 }
 
 // finishTaskSlot 任务收尾: 先放收尾信号再腾空任务槽。
@@ -108,7 +242,7 @@ func (s *TypingService) beginRun(r *taskRun) bool {
 	// 启动"(此刻状态还是倒计时, 不是终态)。这里的守卫必须用本任务自己的代数,
 	// 不能是 s.taskGen.Load() —— 自比较恒真, 见 docs/invariants.md「任务槽与并发启动」
 	if r.prev != nil && !s.waitPreviousTask(r.prev) {
-		s.storeStatus(r.gen, &TypingStatus{Phase: PhaseError, Message: msgPreviousTaskStuck, Progress: -1})
+		s.storeRunStatus(r, &TypingStatus{Phase: PhaseError, Message: msgPreviousTaskStuck, Progress: -1})
 		return false
 	}
 	// 上一任务已停手, 现在才轮到自己当"当前任务": 清掉那个用来催它退出的取消
@@ -130,7 +264,7 @@ func (s *TypingService) runCountdown(r *taskRun) (ForegroundSample, bool) {
 		sample := s.foreground.Sample()
 		if sec != shownSec || sample != shown {
 			shownSec, shown = sec, sample
-			s.storeStatus(r.gen, &TypingStatus{
+			s.storeRunStatus(r, &TypingStatus{
 				Phase:        PhaseCountdown,
 				Message:      countdownMessage(sec),
 				SecondsLeft:  sec,
@@ -147,13 +281,18 @@ func (s *TypingService) runCountdown(r *taskRun) (ForegroundSample, bool) {
 	s.sleep(lockSettleWait)
 
 	// 执行目标锁定: 倒计时结束时的前台窗口, 标识与标题取自同一次采样。
-	// 焦点仍在 Type 自身时注入会落进自己的输入框, 明确报错 ——
+	// 焦点仍在 Type 自身时注入会落进自己的输入框; 没有前台窗口时无法知道
+	// 内容会落到哪里 —— 两者都明确报错并零注入退出。
 	// 见 docs/invariants.md「目标窗口与轮询」
 	locked := s.foreground.Sample()
-	if locked.Self {
-		s.storeStatus(r.gen, &TypingStatus{
+	if locked.Self || locked.ID == 0 {
+		message := msgFocusStayedOnSelf
+		if locked.ID == 0 && !locked.Self {
+			message = msgNoForegroundTarget
+		}
+		s.storeRunStatus(r, &TypingStatus{
 			Phase:    PhaseError,
-			Message:  msgFocusStayedOnSelf,
+			Message:  message,
 			Progress: -1,
 		})
 		return ForegroundSample{}, false
@@ -180,7 +319,7 @@ func (s *TypingService) runInjection(r *taskRun) (aborted bool) {
 // runClipboardPath 剪贴板粘贴路径, 三种去向见 dispatchResult; 不完整快照退回
 // 逐字符, 失败后不再退 —— 见 docs/invariants.md「剪贴板快照与恢复」
 func (s *TypingService) runClipboardPath(r *taskRun) dispatchResult {
-	s.storeStatus(r.gen, &TypingStatus{
+	s.storeRunStatus(r, &TypingStatus{
 		Phase: PhaseTyping, Message: clipboardStartMessage(r.text), Progress: -1,
 		TargetWindow: r.target,
 	})
@@ -206,7 +345,7 @@ func (s *TypingService) runClipboardPath(r *taskRun) dispatchResult {
 		return dispatchAborted // Cancel 已写入取消状态
 	}
 	if failMsg != "" {
-		s.storeStatus(r.gen, &TypingStatus{
+		s.storeRunStatus(r, &TypingStatus{
 			Phase: PhaseTyping, Message: failMsg, Progress: -1,
 			TargetWindow: r.target,
 		})
@@ -222,7 +361,7 @@ func (s *TypingService) runCharPath(r *taskRun) {
 	// 剔除 \r 使进度分母与实际注入次数一致 (\r\n 由 \n 触发回车)
 	runes := []rune(strings.ReplaceAll(r.text, "\r", ""))
 	total := len(runes)
-	s.storeStatus(r.gen, &TypingStatus{
+	s.storeRunStatus(r, &TypingStatus{
 		Phase: PhaseTyping, Message: progressMessage(0, total), Progress: 0,
 		TargetWindow: r.target,
 	})
@@ -259,7 +398,7 @@ func (s *TypingService) runCharPath(r *taskRun) {
 		typed++
 
 		if typed%progressEvery == 0 || typed == total {
-			s.storeStatus(r.gen, &TypingStatus{
+			s.storeRunStatus(r, &TypingStatus{
 				Phase:        PhaseTyping,
 				Message:      progressMessage(typed, total),
 				Progress:     typed * 100 / total,
@@ -288,7 +427,7 @@ func (s *TypingService) runCharPath(r *taskRun) {
 		r.outcome.reason = msgTargetSwitchedTyped(typed)
 		r.outcome.success = false
 	case !ok:
-		s.storeStatus(r.gen, &TypingStatus{Phase: PhaseTyping, Message: msgPartialSendInput, Progress: -1, TargetWindow: r.target})
+		s.storeRunStatus(r, &TypingStatus{Phase: PhaseTyping, Message: msgPartialSendInput, Progress: -1, TargetWindow: r.target})
 		r.outcome.reason = msgPartialSendInput
 		r.outcome.success = false
 	default:
@@ -327,5 +466,5 @@ func (s *TypingService) reportOutcome(r *taskRun) {
 			st.Message += "；" + msgClipboardLostSuffix
 		}
 	}
-	s.storeStatus(r.gen, st)
+	s.storeRunStatus(r, st)
 }

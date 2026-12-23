@@ -79,3 +79,14 @@ func windowTitle(hwnd uintptr) string {
 	}
 	return string(utf16.Decode(buf[:n]))
 }
+
+// ActivateWindow 把指定顶层窗口带回前台。界面按钮路径在点击后让 Type 自己
+// 成为前台窗口, 需要把焦点还给等待前锁定的目标窗口; 调用时 Type 正持有前台,
+// 因此 SetForegroundWindow 的前台权限限制不构成阻碍。返回值表示系统是否接受。
+func ActivateWindow(id typing.TargetID) bool {
+	if id == 0 {
+		return false
+	}
+	r, _, _ := procSetForegroundWindow.Call(uintptr(id))
+	return r != 0
+}

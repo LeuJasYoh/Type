@@ -40,6 +40,7 @@ var (
 	procGlobalFree               = procCaller(kernel32.NewProc("GlobalFree"))
 	procRegisterClipboardFormatW = user32.NewProc("RegisterClipboardFormatW")
 	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
+	procSetForegroundWindow      = user32.NewProc("SetForegroundWindow")
 	procGetWindowTextW           = user32.NewProc("GetWindowTextW")
 	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
 	procGetGUIThreadInfo         = user32.NewProc("GetGUIThreadInfo")

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import OcrDialog from './components/OcrDialog.vue';
 import StatusBar from './components/StatusBar.vue';
 import { useTheme } from './composables/useTheme';
 import { useTypingTask } from './composables/useTypingTask';
 import { useUiScale } from './composables/useUiScale';
-import { getTopmost, toggleTopmost } from './ipc';
+import { getHotkeyStatus, getTopmost, toggleTopmost } from './ipc';
+import { splitOcrParagraphs } from './ocrText';
 
 // ─── 主题 ───
 const { theme, toggle: toggleTheme } = useTheme();
@@ -21,30 +23,177 @@ function iconSize(base: number): number {
 }
 
 // ─── 表单状态 ───
+type InputMode = 'single' | 'multi';
+const mode = ref<InputMode>('single');
 const text = ref('');
+const segments = ref<string[]>(['']);
 const delay = ref(5);
 const forceRaw = ref(false);
 const textDirect = ref(false);
 
 // 按码点计数(与 Go 端 []rune 进度分母一致), emoji 不重复计 2
 const charCount = computed(() => Array.from(text.value).length);
+const segmentCharCount = (value: string): number => Array.from(value).length;
+const multiCharCount = computed(() =>
+  segments.value.reduce((sum, value) => sum + Array.from(value).length, 0),
+);
 
 // 滑块已填充比例: 1 秒 → 0%, 9 秒 → 100%; CSS 的 --p 由这里绑上去
 const sliderFill = computed(() => `${(((delay.value - 1) / 8) * 100).toFixed(2)}%`);
 
 // ─── 输入任务 ───
-const { status, isRunning, start, cancel } = useTypingTask();
+const { status, isRunning, start, startQueue, continueQueue, cancel } = useTypingTask();
+
+const waiting = computed(() => status.value.phase === 'waiting');
+// 启动时对段内容做快照。只有当前列表仍与最近一次提交的内容完全一致才展示逐段
+// 状态; 否则增删、编辑或 OCR 填入后, 旧任务的「已输入」徽标会错挂到新内容上,
+// 甚至把新加的空段标成已输入。仅比长度时, 删一段再加回同样长度就会复现。
+const submittedSegments = ref<string[] | null>(null);
+const queueInfo = computed(() => {
+  const submitted = submittedSegments.value;
+  return (
+    status.value.segmentCount > 0 &&
+    submitted !== null &&
+    status.value.segmentCount === submitted.length &&
+    submitted.length === segments.value.length &&
+    submitted.every((value, index) => value === segments.value[index]?.replace(/\r/g, ''))
+  );
+});
+const continuing = ref(false);
+
+type SegmentState = 'done' | 'active' | 'wait' | 'failed' | 'pending';
+
+function segmentState(index: number): SegmentState {
+  if (!queueInfo.value) return 'pending';
+  const s = status.value;
+  const n = index + 1;
+  if (n <= s.segmentsDone) return 'done';
+  if (s.phase === 'countdown') return index === 0 ? 'active' : 'pending';
+  if (n === s.segmentIndex) {
+    if (s.phase === 'waiting') return 'wait';
+    if (s.phase === 'typing') return 'active';
+    if (s.phase === 'error' || s.phase === 'cancel') return 'failed';
+  }
+  return 'pending';
+}
+
+function segmentBadge(index: number): string {
+  const state = segmentState(index);
+  if (state === 'done') return '已输入';
+  if (state === 'wait') return '待继续';
+  if (state === 'failed') return status.value.phase === 'cancel' ? '已取消' : '已中断';
+  if (state === 'active') return status.value.phase === 'countdown' ? '准备中' : '输入中';
+  return '待输入';
+}
+
+function setMode(next: InputMode): void {
+  if (isRunning.value || mode.value === next) return;
+  if (next === 'multi' && segments.value.length === 1 && segments.value[0] === '') {
+    // 首次切到多段时把单段里已有的草稿带过来, 不丢用户已经输入的内容
+    if (text.value !== '') segments.value[0] = text.value;
+  }
+  mode.value = next;
+}
+
+function addSegment(): void {
+  if (isRunning.value) return;
+  segments.value.push('');
+  const index = segments.value.length - 1;
+  void nextTick(() => {
+    const el = document.getElementById(`segment-${index}`) as HTMLTextAreaElement | null;
+    el?.focus();
+  });
+}
+
+function removeSegment(index: number): void {
+  if (isRunning.value || segments.value.length <= 1) return;
+  segments.value.splice(index, 1);
+}
 
 async function onStart(): Promise<void> {
-  await start(text.value, delay.value, forceRaw.value, textDirect.value);
+  if (mode.value === 'single') {
+    await start(text.value, delay.value, forceRaw.value, textDirect.value);
+  } else {
+    submittedSegments.value = segments.value.map((value) => value.replace(/\r/g, ''));
+    await startQueue([...segments.value], delay.value, forceRaw.value, textDirect.value);
+  }
+}
+
+async function onContinue(): Promise<void> {
+  if (continuing.value || !waiting.value || !isRunning.value) return;
+  continuing.value = true;
+  try {
+    await continueQueue();
+  } finally {
+    continuing.value = false;
+  }
 }
 
 function onCancel(): void {
   cancel();
 }
 
+// ─── 图片识别 ───
+const ocrOpen = ref(false);
+const ocrIncomingFile = ref<File | null>(null);
+
+function openOcr(file: File | null = null): void {
+  if (isRunning.value) return;
+  ocrIncomingFile.value = file;
+  ocrOpen.value = true;
+}
+
+function closeOcr(): void {
+  ocrOpen.value = false;
+  ocrIncomingFile.value = null;
+}
+
+function onOcrApply(payload: { text: string; split: boolean }): void {
+  const recognized = payload.text;
+  if (mode.value === 'single') {
+    text.value = recognized;
+  } else if (payload.split) {
+    const parts = splitOcrParagraphs(recognized);
+    if (parts.length > 0) {
+      if (segments.value.length === 1 && segments.value[0] === '') segments.value = [...parts];
+      else segments.value = [...segments.value, ...parts];
+    }
+  } else {
+    if (segments.value.length === 1 && segments.value[0] === '') segments.value = [recognized];
+    else segments.value = [...segments.value, recognized];
+  }
+  closeOcr();
+  if (mode.value === 'multi') {
+    const index = segments.value.length - 1;
+    void nextTick(() => {
+      const el = document.getElementById(`segment-${index}`) as HTMLTextAreaElement | null;
+      el?.focus();
+    });
+  }
+}
+
+// 在界面任意位置直接按 Ctrl+V 粘贴截图即可打开识别面板; 纯文本粘贴不受影响
+function onWindowPaste(e: ClipboardEvent): void {
+  if (isRunning.value) return;
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (file) {
+        e.preventDefault();
+        openOcr(file);
+        return;
+      }
+    }
+  }
+}
+
 // ─── 置顶 ───
 const pinned = ref(false);
+const hotkeyReady = ref(false);
+const hotkeyError = ref('');
 
 async function onTogglePin(): Promise<void> {
   pinned.value = await toggleTopmost();
@@ -53,11 +202,23 @@ async function onTogglePin(): Promise<void> {
 // 窗口的置顶不随页面重载复位, 而按钮每次都从"未置顶"起: 重载后不读回来的话, 按钮
 // 显示"置顶"而窗口仍钉在最上层, 用户点一下反而是取消, 按钮与窗口正好相反
 onMounted(async () => {
+  window.addEventListener('paste', onWindowPaste);
   try {
     pinned.value = await getTopmost();
   } catch {
     // 绑定不可用(如用普通浏览器打开 dev server)时保持未置顶
   }
+  try {
+    const reason = await getHotkeyStatus();
+    hotkeyReady.value = reason === '';
+    hotkeyError.value = reason;
+  } catch {
+    // 取不到状态时按"不可用"处理, 不向用户承诺一个可能无效的快捷键
+  }
+});
+
+onUnmounted(() => {
+  window.removeEventListener('paste', onWindowPaste);
 });
 </script>
 
@@ -132,8 +293,50 @@ onMounted(async () => {
   </div>
 
   <div class="app-container">
+    <!-- 模式切换与截图识别入口 -->
+    <div class="toolbar-row">
+      <div class="mode-switch" role="tablist" aria-label="输入模式">
+        <button
+          type="button"
+          role="tab"
+          class="mode-btn"
+          :class="{ active: mode === 'single' }"
+          :aria-selected="mode === 'single'"
+          :disabled="isRunning"
+          @click="setMode('single')"
+        >
+          单段输入
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mode-btn"
+          :class="{ active: mode === 'multi' }"
+          :aria-selected="mode === 'multi'"
+          :disabled="isRunning"
+          @click="setMode('multi')"
+        >
+          多段输入
+        </button>
+      </div>
+      <button
+        type="button"
+        class="ocr-trigger"
+        :disabled="isRunning"
+        title="选择或拖入电脑截图，也可直接按 Ctrl+V 粘贴截图"
+        @click="openOcr()"
+      >
+        <!-- prettier-ignore -->
+        <svg :width="iconSize(14)" :height="iconSize(14)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden>
+          <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+        识别截图
+      </button>
+    </div>
+
     <!-- 输入区域 -->
-    <div class="section">
+    <div v-if="mode === 'single'" class="section">
       <label class="section-label" for="textInput">输入要模拟键入的文本</label>
       <div class="input-wrap">
         <textarea
@@ -146,6 +349,50 @@ onMounted(async () => {
           <span>{{ charCount }}</span> 个字符
         </div>
       </div>
+    </div>
+
+    <!-- 多段输入：每段会分别输入到各自的目标对话框 -->
+    <div v-else class="section multi-section">
+      <div class="multi-head">
+        <span class="section-label">分段输入（每段输入到一个对话框）</span>
+        <span class="multi-meta">{{ segments.length }} 段 · {{ multiCharCount }} 个字符</span>
+      </div>
+      <div class="segments-list">
+        <div
+          v-for="(seg, index) in segments"
+          :key="index"
+          class="segment-card"
+          :class="`state-${segmentState(index)}`"
+        >
+          <div class="segment-head">
+            <span class="segment-title">第 {{ index + 1 }} 段</span>
+            <span v-if="queueInfo" class="segment-badge" :class="`badge-${segmentState(index)}`">
+              {{ segmentBadge(index) }}
+            </span>
+            <span class="segment-count">{{ segmentCharCount(seg) }} 字符</span>
+            <button
+              type="button"
+              class="segment-remove"
+              :disabled="isRunning || segments.length <= 1"
+              title="删除这一段"
+              aria-label="删除这一段"
+              @click="removeSegment(index)"
+            >
+              ×
+            </button>
+          </div>
+          <textarea
+            :id="`segment-${index}`"
+            v-model="segments[index]"
+            class="segment-input"
+            :placeholder="`输入第 ${index + 1} 段内容...`"
+            spellcheck="false"
+          ></textarea>
+        </div>
+      </div>
+      <button type="button" class="add-segment-btn" :disabled="isRunning" @click="addSegment">
+        ＋ 添加一段
+      </button>
     </div>
 
     <div class="options-row">
@@ -199,12 +446,26 @@ onMounted(async () => {
         <svg :width="iconSize(16)" :height="iconSize(16)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden><polygon points="5 3 19 12 5 21 5 3" /></svg>
         启动
       </button>
+      <button
+        v-if="waiting"
+        class="btn btn-primary continue-btn"
+        :disabled="continuing"
+        :title="hotkeyReady ? '继续下一段（快捷键 Ctrl+Alt+Enter）' : '继续下一段'"
+        @click="onContinue"
+      >
+        <!-- prettier-ignore -->
+        <svg :width="iconSize(16)" :height="iconSize(16)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden><polygon points="5 3 19 12 5 21 5 3" /></svg>
+        继续下一段
+      </button>
       <button class="btn btn-secondary" :disabled="!isRunning" @click="onCancel">
         <!-- prettier-ignore -->
         <svg :width="iconSize(16)" :height="iconSize(16)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
         取消
       </button>
     </div>
+    <p v-if="waiting && hotkeyError" class="hotkey-note" role="status">
+      全局快捷键暂不可用，请点击「继续下一段」。
+    </p>
 
     <!-- 目标窗口预览 -->
     <div class="target-row" :class="{ active: !!status.targetWindow }">
@@ -215,4 +476,12 @@ onMounted(async () => {
     <!-- 状态与进度 -->
     <StatusBar :phase="status.phase" :message="status.message" :progress="status.progress" />
   </div>
+
+  <OcrDialog
+    v-if="ocrOpen"
+    :mode="mode"
+    :incoming-file="ocrIncomingFile"
+    @close="closeOcr"
+    @apply="onOcrApply"
+  />
 </template>

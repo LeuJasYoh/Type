@@ -17,7 +17,14 @@ import {
 } from '../src/components/statusBarState.ts';
 import type { TypingPhase } from '../src/types.ts';
 
-const NON_IDLE_PHASES: TypingPhase[] = ['countdown', 'typing', 'success', 'error', 'cancel'];
+const NON_IDLE_PHASES: TypingPhase[] = [
+  'countdown',
+  'typing',
+  'waiting',
+  'success',
+  'error',
+  'cancel',
+];
 
 test('① -1 哨兵: 隐藏进度条(空闲态的取值)', () => {
   assert.equal(progressVisible(-1), false);
